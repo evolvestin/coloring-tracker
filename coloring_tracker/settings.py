@@ -39,6 +39,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'app.middleware.UserActivityLogMiddleware',
 ]
 ROOT_URLCONF = 'coloring_tracker.urls'
 TEMPLATES = [
@@ -68,6 +69,17 @@ DATABASES = {
     }
 }
 CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', 'redis://localhost:6379/0')
+REDIS_CACHE_URL = os.getenv('REDIS_CACHE_URL', CELERY_BROKER_URL)
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+        'LOCATION': REDIS_CACHE_URL,
+        'OPTIONS': {
+            'socket_connect_timeout': 0.5,
+            'socket_timeout': 0.5,
+        },
+    },
+}
 # Tasks are fire-and-forget: neither the bot nor the web application reads their
 # return values.  Keeping a Redis result backend made publishing a notification
 # depend on a second, unnecessary Redis connection in the bot process.

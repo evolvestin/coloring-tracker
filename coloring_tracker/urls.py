@@ -4,9 +4,12 @@ from django.urls import path, re_path
 from django.views.static import serve
 
 from app import views
+from app.health import health
 
 urlpatterns = [
+    path('health/', health, name='health'),
     path('admin/', admin.site.urls),
+    path('api/tracker/events/', views.tracker_event, name='tracker-event'),
     path('api/tracker/books/', views.tracker_books),
     path('api/tracker/randomizer/', views.tracker_randomizer),
     path('api/tracker/personal-books/', views.tracker_personal_book_create),

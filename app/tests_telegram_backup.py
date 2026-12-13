@@ -3,21 +3,24 @@ import os
 import tempfile
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.test import TestCase
 
 from app.models import TelegramBackup
 from app.telegram_backup import (
     TelegramBackupError,
+    TelegramBotApi,
     TelegramDocument,
     create_backup_archive,
     download_backup,
     download_manifest_backup,
     extract_backup_archive,
     load_manifest,
+    read_backup_manifest_metadata,
     upload_backup,
 )
+from app.management.commands.restoredb import Command as RestoreCommand
 
 
 class FakeTelegramClient:
@@ -86,6 +89,72 @@ class TelegramBackupTests(TestCase):
         )
         manifest = self._load_fake_manifest(backup.manifest_file_id)
         self.assertEqual(manifest['parts'][0]['file_id'], 'file-100')
+
+    def test_backup_command_description_contains_only_manifest_file_id(self):
+        set_response = Mock(status_code=200)
+        set_response.json.return_value = {'ok': True, 'result': True}
+        get_response = Mock(status_code=200)
+        get_response.json.return_value = {
+            'ok': True,
+            'result': [{'command': 'backup', 'description': 'manifest-file-id'}],
+        }
+        session = Mock()
+        session.post.side_effect = [set_response, get_response]
+        with self.settings(TELEGRAM_BOT_TOKEN='test-token'):
+            api = TelegramBotApi(session=session)
+            api.set_backup_command(396978030, 'manifest-file-id')
+            file_id = api.get_backup_command_file_id(396978030)
+
+        command_call_data = session.post.call_args_list[0].kwargs['data']
+        self.assertEqual(
+            json.loads(command_call_data['commands']),
+            [{'command': 'backup', 'description': 'manifest-file-id'}],
+        )
+        self.assertEqual(
+            json.loads(command_call_data['scope']),
+            {'type': 'chat', 'chat_id': 396978030},
+        )
+        self.assertEqual(file_id, 'manifest-file-id')
+
+    def test_restore_uses_backup_command_description_when_database_is_empty(self):
+        with patch('app.management.commands.restoredb.TelegramBotApi') as api_class:
+            api_class.return_value.get_backup_command_file_id.return_value = 'manifest-file-id'
+
+            selected = RestoreCommand()._select_backup(None)
+
+        self.assertEqual(selected, 'manifest-file-id')
+        api_class.return_value.get_backup_command_file_id.assert_called_once_with(396978030)
+
+    def test_restore_prefers_manifest_file_id_stored_in_database(self):
+        backup = TelegramBackup.objects.create(
+            source_filename='backup.zip',
+            size_bytes=10,
+            sha256='a' * 64,
+            part_count=1,
+            manifest_file_id='database-file-id',
+            status=TelegramBackup.Status.UPLOADED,
+        )
+        with patch('app.management.commands.restoredb.TelegramBotApi') as api_class:
+            selected = RestoreCommand()._select_backup(None)
+
+        self.assertEqual(selected, backup)
+        api_class.assert_not_called()
+
+    def test_manifest_file_id_keeps_backup_summary_available_without_database_row(self):
+        source = self._temp_file(b'backup-content')
+        with tempfile.TemporaryDirectory() as workdir, self.settings(
+            TELEGRAM_BACKUP_PART_SIZE_BYTES=100,
+            TELEGRAM_BACKUP_SHARED_DIR=workdir,
+        ), patch('app.telegram_backup.TelegramBotApi', FakeTelegramClient):
+            backup = upload_backup(source, source_filename='coloring-tracker.backup.zip')
+            file_id = backup.manifest_file_id
+            backup.delete()
+
+            metadata = read_backup_manifest_metadata(file_id)
+
+        self.assertEqual(metadata['source_filename'], 'coloring-tracker.backup.zip')
+        self.assertEqual(metadata['size_bytes'], 14)
+        self.assertEqual(len(metadata['parts']), 1)
 
     def test_backup_archive_contains_database_and_media(self):
         with tempfile.TemporaryDirectory() as workdir:

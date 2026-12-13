@@ -6,10 +6,11 @@ import CatalogView from '../views/CatalogView.vue'
 import CatalogBookView from '../views/CatalogBookView.vue'
 import PersonalBookCreateView from '../views/PersonalBookCreateView.vue'
 import SupportView from '../views/SupportView.vue'
+import { api } from '../api'
 
 if (window.location.hash.startsWith('#tgWebApp')) window.history.replaceState(null, '', window.location.pathname + window.location.search)
 
-export default createRouter({
+const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/', component: TrackerView },
@@ -23,3 +24,16 @@ export default createRouter({
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })
+
+router.afterEach((to) => {
+  const lastMatch = to.matched[to.matched.length - 1]
+  const route = lastMatch?.path
+  if (!route) return
+  api('/api/tracker/events/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ event: 'page_view', route }),
+  }).catch(() => {})
+})
+
+export default router

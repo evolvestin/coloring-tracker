@@ -12,10 +12,12 @@ from django.db.models import Q
 from app.models import TelegramBackup
 from app.telegram_backup import (
     TelegramBackupError,
+    TelegramBotApi,
     download_backup,
     download_manifest_backup,
     extract_backup_archive,
 )
+from coloring_tracker.backup_constants import TELEGRAM_BACKUP_ADMIN_IDS
 
 
 class Command(BaseCommand):
@@ -52,7 +54,11 @@ class Command(BaseCommand):
                 if manifest_file_id:
                     download_manifest_backup(manifest_file_id, path)
                 else:
-                    download_backup(self._select_backup(reference), path)
+                    backup = self._select_backup(reference)
+                    if isinstance(backup, str):
+                        download_manifest_backup(backup, path)
+                    else:
+                        download_backup(backup, path)
             except TelegramBackupError as error:
                 raise CommandError(f'Telegram restore download failed: {error}') from error
 
@@ -110,9 +116,22 @@ class Command(BaseCommand):
     def _select_backup(self, reference):
         if not reference:
             backup = TelegramBackup.objects.filter(status=TelegramBackup.Status.UPLOADED).first()
-            if backup is None:
-                raise CommandError('No uploaded Telegram backup was found in the database')
-            return backup
+            if backup and backup.manifest_file_id:
+                return backup
+            admin_id = TELEGRAM_BACKUP_ADMIN_IDS[0]
+            try:
+                file_id = TelegramBotApi().get_backup_command_file_id(admin_id)
+            except TelegramBackupError as error:
+                if backup:
+                    raise CommandError(
+                        'The latest backup has no manifest file_id in the database, and '
+                        f'Telegram command fallback failed: {error}'
+                    ) from error
+                raise CommandError(
+                    'No uploaded Telegram backup was found in the database, and '
+                    f'Telegram command fallback failed: {error}'
+                ) from error
+            return file_id
 
         message_id = self._parse_message_reference(reference)
         backup = (

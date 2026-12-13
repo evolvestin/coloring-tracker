@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 
 from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
+from django.core.exceptions import RequestDataTooBig
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.http import JsonResponse
@@ -200,6 +201,12 @@ def update_webapp_viewport(request, user):
 
 
 def tracker_identity(request):
+    user = _resolve_tracker_identity(request)
+    request.tracker_user = user
+    return user
+
+
+def _resolve_tracker_identity(request):
     init_data = request.headers.get('X-Telegram-Init-Data', '')
     if init_data:
         telegram_user = telegram_webapp_user(init_data)
@@ -237,6 +244,44 @@ def tracker_identity(request):
         return tracker_user
 
     return None
+
+
+TRACKER_PAGE_VIEW_ROUTES = frozenset(
+    {
+        '/',
+        '/catalog',
+        '/catalog/book/:id',
+        '/personal/new',
+        '/book/:id',
+        '/report',
+        '/support',
+    }
+)
+
+
+@csrf_exempt
+@require_http_methods(['POST'])
+def tracker_event(request):
+    user = tracker_identity(request)
+    if not user:
+        return JsonResponse({'error': 'Доступно только через Telegram WebApp.'}, status=401)
+    try:
+        body = request.body
+    except RequestDataTooBig:
+        return JsonResponse({'error': 'Событие слишком большое.'}, status=413)
+    if len(body) > 1024:
+        return JsonResponse({'error': 'Событие слишком большое.'}, status=413)
+    try:
+        payload = json.loads(body or '{}')
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'Ожидается JSON.'}, status=400)
+    if not isinstance(payload, dict):
+        return JsonResponse({'error': 'Ожидается JSON.'}, status=400)
+    route = payload.get('route')
+    if payload.get('event') != 'page_view' or route not in TRACKER_PAGE_VIEW_ROUTES:
+        return JsonResponse({'error': 'Неизвестное событие.'}, status=400)
+    request.activity_action = route
+    return JsonResponse({'ok': True})
 
 
 def telegram_webapp_user(init_data):

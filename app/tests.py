@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from datetime import timedelta
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from app.models import (
     ColoringPage,
     ColoringSuggestion,
     ColoringWork,
+    LogEntry,
     Marker,
     MarkerPalette,
     MarkerPaletteItem,
@@ -557,3 +559,20 @@ class PageJsonImportTests(TestCase):
         self.assertRedirects(response, reverse('admin:app_coloringbook_change', args=(book.pk,)))
         self.assertEqual(book.pages.count(), 2)
         self.assertEqual(book.pages.get(number=2).spread_end, 3)
+
+
+class UserActivityLogTests(TestCase):
+    @override_settings(DEBUG=True)
+    def test_page_view_event_logs_route_without_payload(self):
+        response = self.client.post(
+            '/api/tracker/events/?dev=true',
+            data=json.dumps({'event': 'page_view', 'route': '/catalog'}),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        entry = LogEntry.objects.get()
+        self.assertEqual(entry.event_type, LogEntry.EVENT_PAGE_VIEW)
+        self.assertEqual(entry.action, '/catalog')
+        self.assertEqual(entry.method, 'POST')
+        self.assertIsNotNone(entry.user_id)

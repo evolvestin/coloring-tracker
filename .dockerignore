@@ -23,6 +23,9 @@ logs/
 
 # Local data
 data/
+coloring-codesbot-research/
+output/
+tmp/
 pdf_to_jpg/
 *.sqlite3
 *.sqlite

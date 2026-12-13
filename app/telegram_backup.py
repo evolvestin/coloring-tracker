@@ -16,6 +16,8 @@ from uuid import UUID
 import requests
 from django.conf import settings
 
+from coloring_tracker.backup_constants import TELEGRAM_BACKUP_ADMIN_IDS
+
 from .models import TelegramBackup, TelegramBackupPart
 
 
@@ -160,6 +162,36 @@ class TelegramBotApi:
         if not isinstance(result, dict):
             raise TelegramBackupError('Telegram getChat returned an invalid response')
         return result
+
+    @staticmethod
+    def _backup_command_scope(admin_id: int) -> str:
+        return json.dumps({'type': 'chat', 'chat_id': admin_id}, separators=(',', ':'))
+
+    def set_backup_command(self, admin_id: int, file_id: str) -> None:
+        """Expose /backup to one admin; its description is the manifest file_id only."""
+        self._call(
+            'setMyCommands',
+            data={
+                'commands': json.dumps(
+                    [{'command': 'backup', 'description': file_id}], separators=(',', ':')
+                ),
+                'scope': self._backup_command_scope(admin_id),
+            },
+        )
+
+    def get_backup_command_file_id(self, admin_id: int) -> str:
+        """Read the manifest file_id from the admin-scoped /backup description."""
+        commands = self._call(
+            'getMyCommands', data={'scope': self._backup_command_scope(admin_id)}
+        )
+        if not isinstance(commands, list):
+            raise TelegramBackupError('Telegram getMyCommands returned an invalid response')
+        for command in commands:
+            if isinstance(command, dict) and command.get('command') == 'backup':
+                description = command.get('description')
+                if isinstance(description, str) and description.strip():
+                    return description.strip()
+        raise TelegramBackupError('No manifest file_id is stored in the /backup command')
 
     def send_document(self, path: str, *, filename: str, caption: str) -> TelegramDocument:
         data = {
@@ -496,6 +528,13 @@ def upload_backup(path: str, *, source_filename: str | None = None) -> TelegramB
         backup.save(
             update_fields=('manifest_message_id', 'manifest_file_id', 'status', 'updated_at')
         )
+        if hasattr(client, 'set_backup_command'):
+            for admin_id in TELEGRAM_BACKUP_ADMIN_IDS:
+                try:
+                    client.set_backup_command(admin_id, backup.manifest_file_id)
+                except TelegramBackupError:
+                    # Telegram's command menu is a recovery copy, not part of backup integrity.
+                    pass
         return backup
     except Exception as error:
         backup.status = TelegramBackup.Status.FAILED
@@ -632,6 +671,18 @@ def download_backup(backup: TelegramBackup, destination: str) -> None:
             raise TelegramBackupError(f'Telegram backup {backup.id} failed integrity check')
     finally:
         shutil.rmtree(tempdir, ignore_errors=True)
+
+
+def read_backup_manifest_metadata(manifest_file_id: str) -> dict:
+    """Read and validate backup summary metadata without downloading backup parts."""
+    manifest_file_id = _validate_manifest_file_id(manifest_file_id)
+    os.makedirs(settings.TELEGRAM_BACKUP_SHARED_DIR, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix='backup-manifest-info-', dir=settings.TELEGRAM_BACKUP_SHARED_DIR
+    ) as tempdir:
+        manifest_path = os.path.join(tempdir, 'manifest.json')
+        TelegramBotApi().download_file(manifest_file_id, manifest_path)
+        return load_manifest(manifest_path)
 
 
 def download_manifest_backup(manifest_file_id: str, destination: str) -> None:

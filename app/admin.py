@@ -17,6 +17,7 @@ from app.models import (
     ColoringPagePhoto,
     ColoringSuggestion,
     ColoringWork,
+    LogEntry,
     Marker,
     MarkerPalette,
     MarkerPaletteItem,
@@ -550,6 +551,39 @@ class TelegramBackupAdmin(admin.ModelAdmin):
         'updated_at',
     )
     inlines = (TelegramBackupPartInline,)
+
+
+@admin.register(LogEntry)
+class LogEntryAdmin(admin.ModelAdmin):
+    list_display = (
+        'created_at',
+        'user',
+        'event_type',
+        'method',
+        'action',
+        'status_code',
+        'duration_ms',
+    )
+    list_filter = ('event_type', 'method', 'status_code', 'created_at')
+    search_fields = ('action', 'user__telegram_id', 'user__username')
+    readonly_fields = (
+        'user',
+        'event_type',
+        'action',
+        'method',
+        'status_code',
+        'duration_ms',
+        'created_at',
+    )
+    date_hierarchy = 'created_at'
+    ordering = ('-created_at',)
+    list_per_page = 50
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(TrackerUser)

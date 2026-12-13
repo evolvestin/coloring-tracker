@@ -112,6 +112,45 @@ class TrackerUser(TimestampedModel):
         return self.display_name or self.username or str(self.telegram_id or self.pk)
 
 
+class LogEntry(models.Model):
+    EVENT_API_REQUEST = 'api_request'
+    EVENT_PAGE_VIEW = 'page_view'
+    EVENT_WEBAPP_OPEN = 'webapp_open'
+    EVENT_CHOICES = (
+        (EVENT_API_REQUEST, 'Запрос API'),
+        (EVENT_PAGE_VIEW, 'Открытие раздела'),
+        (EVENT_WEBAPP_OPEN, 'Открытие WebApp'),
+    )
+
+    user = models.ForeignKey(
+        TrackerUser,
+        on_delete=models.SET_NULL,
+        related_name='log_entries',
+        null=True,
+        blank=True,
+        db_index=False,
+        verbose_name='Пользователь',
+    )
+    event_type = models.CharField('Тип события', max_length=24, choices=EVENT_CHOICES)
+    action = models.CharField('Маршрут', max_length=255)
+    method = models.CharField('Метод', max_length=10)
+    status_code = models.PositiveSmallIntegerField('HTTP-статус')
+    duration_ms = models.PositiveIntegerField('Длительность, мс', default=0)
+    created_at = models.DateTimeField('Время', auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Запись журнала'
+        verbose_name_plural = 'Журнал действий пользователей'
+        ordering = ('-created_at',)
+        indexes = [
+            models.Index(fields=('created_at', 'status_code'), name='log_created_status_idx'),
+            models.Index(fields=('user', '-created_at'), name='log_user_created_idx'),
+        ]
+
+    def __str__(self):
+        return f'{self.created_at:%Y-%m-%d %H:%M:%S} · {self.action} · {self.status_code}'
+
+
 class ColoringBook(TimestampedModel):
     """A catalogue book or a private book created by one tracker user."""
 
