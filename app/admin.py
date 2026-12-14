@@ -21,6 +21,8 @@ from app.models import (
     Marker,
     MarkerPalette,
     MarkerPaletteItem,
+    MarkerSet,
+    ReferencePagePalette,
     RandomizerRun,
     StarDonation,
     TelegramBackup,
@@ -360,9 +362,40 @@ class ColoringColorCodeAdmin(admin.ModelAdmin):
 
 @admin.register(Marker)
 class MarkerAdmin(admin.ModelAdmin):
-    list_display = ('marker_type', 'manufacturer', 'symbol', 'number', 'created_by', 'created_at')
-    search_fields = ('manufacturer', 'symbol', 'number')
-    list_filter = ('marker_type', 'created_at')
+    list_display = ('marker_type', 'manufacturer', 'series', 'symbol', 'number', 'hex_color', 'created_by', 'is_hidden', 'created_at')
+    search_fields = ('manufacturer', 'series', 'symbol', 'number', 'shade_name', 'hex_color', 'created_by__username', 'created_by__display_name', 'created_by__telegram_id')
+    list_filter = ('is_hidden', 'created_by', 'marker_type', 'manufacturer', 'created_at')
+    list_editable = ('is_hidden',)
+    readonly_fields = ('created_by', 'created_at', 'updated_at')
+
+    @admin.action(description='Скрыть выбранные маркеры из поиска')
+    def hide_markers(self, request, queryset):
+        self.message_user(request, f'Скрыто маркеров: {queryset.update(is_hidden=True)}.')
+
+    @admin.action(description='Вернуть выбранные маркеры в поиск')
+    def show_markers(self, request, queryset):
+        self.message_user(request, f'Возвращено маркеров: {queryset.update(is_hidden=False)}.')
+
+    actions = ('hide_markers', 'show_markers')
+
+
+@admin.register(MarkerSet)
+class MarkerSetAdmin(admin.ModelAdmin):
+    list_display = ('manufacturer', 'marker_type', 'name', 'shade_count')
+    list_filter = ('manufacturer', 'marker_type')
+    search_fields = ('manufacturer', 'name')
+    readonly_fields = ('created_at', 'updated_at')
+
+    @admin.display(description='Оттенков')
+    def shade_count(self, marker_set):
+        return marker_set.markers.count()
+
+
+@admin.register(ReferencePagePalette)
+class ReferencePagePaletteAdmin(admin.ModelAdmin):
+    list_display = ('book', 'page_number', 'variant_name', 'status', 'source_label', 'updated_at')
+    list_filter = ('status', 'source_label')
+    search_fields = ('book__title', 'page_number', 'variant_name')
     readonly_fields = ('created_at', 'updated_at')
 
 
@@ -592,6 +625,8 @@ class TrackerUserAdmin(admin.ModelAdmin):
         'display_name',
         'username',
         'telegram_id',
+        'created_marker_count',
+        'marker_creation_blocked',
         'stats_books',
         'stats_completed',
         'stats_total',
@@ -601,7 +636,18 @@ class TrackerUserAdmin(admin.ModelAdmin):
         'created_at',
     )
     search_fields = ('display_name', 'username', 'telegram_id')
+    list_filter = ('marker_creation_blocked', 'created_at')
     readonly_fields = ('tracker_preview_link', 'statistics')
+
+    @admin.action(description='Запретить пользователям создавать новые маркеры')
+    def block_marker_creation(self, request, queryset):
+        self.message_user(request, f'Ограничено пользователей: {queryset.update(marker_creation_blocked=True)}.')
+
+    @admin.action(description='Разрешить пользователям создавать новые маркеры')
+    def allow_marker_creation(self, request, queryset):
+        self.message_user(request, f'Разрешено пользователей: {queryset.update(marker_creation_blocked=False)}.')
+
+    actions = ('block_marker_creation', 'allow_marker_creation')
 
     class Media:
         css = {'all': ('app/admin/tracker-admin.css',)}
@@ -610,6 +656,7 @@ class TrackerUserAdmin(admin.ModelAdmin):
         return (
             super()
             .get_queryset(request)
+            .annotate(_created_marker_count=Count('created_markers', distinct=True))
             .prefetch_related(
                 Prefetch(
                     'books',
@@ -619,6 +666,12 @@ class TrackerUserAdmin(admin.ModelAdmin):
                 )
             )
         )
+
+    @admin.display(description='Создал маркеров', ordering='_created_marker_count')
+    def created_marker_count(self, user):
+        count = user._created_marker_count
+        url = reverse('admin:app_marker_changelist') + f'?created_by__id__exact={user.pk}'
+        return format_html('<a href="{}">{}</a>', url, count)
 
     @staticmethod
     def _statistics(user):

@@ -37,6 +37,10 @@ urlpatterns = [
         'api/tracker/books/<int:user_book_id>/pages/<int:page_id>/color-code/',
         views.tracker_color_code,
     ),
+    path(
+        'api/tracker/books/<int:user_book_id>/pages/<int:page_id>/reference-palette/',
+        views.tracker_reference_palette,
+    ),
     path('api/tracker/markers/', views.tracker_markers),
     path(
         'api/tracker/books/<int:user_book_id>/pages/<int:page_id>/palette/',

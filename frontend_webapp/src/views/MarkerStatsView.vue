@@ -102,19 +102,61 @@ async function loadStock() {
 }
 function addStockRow() {
   if (stock.value.length >= 300) return
-  stock.value.push({ id: null, marker_id: null, symbol: '', number: '', manufacturer: '', marker_type: '', quantity: 1 })
+  stock.value.push({ id: null, marker_id: null, symbol: '', number: '', manufacturer: '', marker_type: '', quantity: 1, catalog_query: '', catalog_items: [], catalog_loading: false, manual_entry: false })
   stockNotice.value = ''
 }
 function removeStockRow(index) { stock.value.splice(index, 1); stockNotice.value = '' }
+async function searchStockCatalog(index) {
+  const row = stock.value[index]
+  if (!row) return
+  row.catalog_search_version = (row.catalog_search_version || 0) + 1
+  const version = row.catalog_search_version
+  row.marker_id = null
+  const query = row.catalog_query.trim()
+  if (query.length < 2) { row.catalog_items = []; row.catalog_loading = false; return }
+  row.catalog_loading = true
+  try {
+    const result = await api(`/api/tracker/markers/?q=${encodeURIComponent(query)}`)
+    if (stock.value[index] === row && row.catalog_search_version === version) row.catalog_items = result.markers || []
+  } catch {
+    if (stock.value[index] === row && row.catalog_search_version === version) row.catalog_items = []
+  } finally {
+    if (stock.value[index] === row && row.catalog_search_version === version) row.catalog_loading = false
+  }
+}
+function selectStockMarker(index, marker) {
+  const row = stock.value[index]
+  if (!row) return
+  row.catalog_search_version = (row.catalog_search_version || 0) + 1
+  Object.assign(row, {
+    marker_id: marker.id,
+    symbol: marker.symbol || '',
+    number: marker.number,
+    manufacturer: marker.manufacturer,
+    manufacturer_label: marker.manufacturer_label,
+    marker_type: marker.marker_type,
+    marker_type_label: marker.marker_type_label,
+    series: marker.series,
+    shade_name: marker.shade_name,
+    hex_color: marker.hex_color,
+    catalog_items: [],
+    manual_entry: false,
+  })
+}
+function changeStockMarker(item) {
+  item.catalog_search_version = (item.catalog_search_version || 0) + 1
+  Object.assign(item, { id: null, marker_id: null, symbol: '', number: '', manufacturer: '', marker_type: '', manual_entry: false, catalog_query: '', catalog_items: [], catalog_loading: false })
+}
 async function saveStock() {
   stockSaving.value = true
   stockError.value = ''
   stockNotice.value = ''
   try {
+    const itemsToSave = stock.value.filter(item => item.id || item.marker_id || item.number || item.symbol || item.manufacturer || item.marker_type)
     const result = await api('/api/tracker/marker-stock/', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: stock.value.map(item => ({
+      body: JSON.stringify({ items: itemsToSave.map(item => ({
         id: item.id,
         marker_id: item.marker_id,
         symbol: item.symbol,
@@ -124,7 +166,7 @@ async function saveStock() {
         quantity: Number(item.quantity),
       })) }),
     })
-    if (result.saved !== stock.value.length) throw new Error('Не все запасы удалось сохранить. Обновите экран и попробуйте снова.')
+    if (result.saved !== itemsToSave.length) throw new Error('Не все запасы удалось сохранить. Обновите экран и попробуйте снова.')
     await loadStock()
     stockNotice.value = 'Запасы сохранены.'
   } catch (err) { stockError.value = err.message } finally { stockSaving.value = false }
@@ -175,10 +217,26 @@ onMounted(load)
         <div v-if="stockLoading" class="empty">Загружаем запасы…</div>
         <template v-else>
           <div class="marker-stock-summary"><article><span>Всего</span><b>{{ stockTotal }}</b><small>маркеров и ручек</small></article><article><span>Позиций</span><b>{{ stockCount }}</b><small>разных номеров</small></article></div>
-          <div v-if="!stock.length" class="palette-empty">Запас пока пуст. Добавьте маркеры вручную — палитры работ на него не влияют.</div>
+          <div v-if="!stock.length" class="palette-empty">Запас пока пуст. Выберите готовые маркеры из каталога.</div>
           <div class="marker-stock-list">
             <article v-for="(item, index) in stock" :key="item.id || `new-${index}`" class="marker-stock-row" :class="{ 'marker-stock-row--new': !item.id, 'marker-stock-row--saved': !!item.id }">
-              <div class="marker-stock-fields">
+              <div v-if="!item.id && !item.marker_id && !item.manual_entry" class="marker-stock-picker">
+                <label class="marker-stock-field">Найти готовый маркер<input v-model="item.catalog_query" type="search" placeholder="Бренд, серия, номер или HEX" @input="searchStockCatalog(index)"></label>
+                <div v-if="item.catalog_loading" class="palette-loading">Ищем в каталоге…</div>
+                <div v-else-if="item.catalog_items?.length" class="marker-stock-suggestions">
+                  <button v-for="marker in item.catalog_items" :key="marker.id" type="button" @click="selectStockMarker(index, marker)"><i v-if="marker.hex_color" :style="{ backgroundColor: marker.hex_color }" aria-hidden="true"></i><span><b>{{ marker.manufacturer_label }} · {{ marker.number }}</b><small>{{ [marker.series, marker.shade_name].filter(Boolean).join(' · ') || marker.marker_type_label }}</small></span></button>
+                </div>
+                <p v-else-if="item.catalog_query?.trim().length >= 2" class="palette-muted">В каталоге ничего не найдено.</p>
+                <button type="button" class="marker-manual-fallback" @click="item.manual_entry = true">Не нашли нужный? Добавить вручную</button>
+              </div>
+              <div v-else-if="!item.id && item.marker_id" class="marker-stock-selected">
+                <i v-if="item.hex_color" :style="{ backgroundColor: item.hex_color }" aria-hidden="true"></i>
+                <span><b>{{ item.manufacturer_label }} · {{ item.number }}</b><small>{{ [item.series, item.shade_name].filter(Boolean).join(' · ') || item.marker_type_label }}</small></span>
+                <button type="button" class="text-action" @click="changeStockMarker(item)">Сменить</button>
+                <label class="marker-stock-field marker-stock-quantity">Количество<input v-model.number="item.quantity" type="number" min="0" max="100000" inputmode="numeric"></label>
+              </div>
+              <div v-else class="marker-stock-fields">
+                <button v-if="!item.id" type="button" class="marker-manual-fallback" @click="item.manual_entry = false">Найти в готовом каталоге</button>
                 <label v-if="!item.id" class="marker-stock-field">Значок<input v-model="item.symbol" maxlength="32" placeholder="✦"></label>
                 <div v-else class="marker-stock-symbol">{{ item.symbol || '✦' }}</div>
                 <label class="marker-stock-field">Номер<input v-model="item.number" maxlength="64" placeholder="599" :readonly="!!item.id"></label>

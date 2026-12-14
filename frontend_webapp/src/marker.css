@@ -92,6 +92,12 @@ html .marker-stock-view .palette-save{margin-top:12px}
   html .marker-stock-row--saved .marker-stock-fields>.marker-stock-field:nth-child(2){grid-column:2;grid-row:1}
   html .marker-stock-row--saved .marker-stock-brand{grid-column:1 / -1!important;grid-row:2;padding-top:2px}
   html .marker-stock-row--saved .marker-stock-quantity{grid-column:1 / -1;grid-row:3}
+  html .marker-stock-row--new .marker-stock-fields>.marker-manual-fallback{grid-column:1 / -1;grid-row:1}
+  html .marker-stock-row--new .marker-stock-fields>.marker-stock-field:nth-child(2){grid-column:1;grid-row:2}
+  html .marker-stock-row--new .marker-stock-fields>.marker-stock-field:nth-child(3){grid-column:2;grid-row:2}
+  html .marker-stock-row--new .marker-stock-fields>.marker-stock-field:nth-child(4){grid-column:1 / -1;grid-row:3}
+  html .marker-stock-row--new .marker-stock-fields>.marker-stock-field:nth-child(5){grid-column:1;grid-row:4}
+  html .marker-stock-row--new .marker-stock-fields>.marker-stock-quantity{grid-column:2;grid-row:4}
 }
 
 /* Shared mobile readability pass for every in-app modal. */
@@ -168,3 +174,55 @@ html .marker-delete-actions button{min-height:44px}
   html .page-modal .palette-form-actions{width:100%;justify-content:flex-end;flex-wrap:wrap}
   html .page-modal .palette-form-actions button{min-width:84px;min-height:40px;white-space:nowrap}
 }
+
+/* Prefer entries already present in the customer's marker catalogue. */
+html .marker-catalog-picker{display:grid;gap:9px;min-width:0}
+html .marker-catalog-picker>label,html .marker-stock-picker>label{display:grid;gap:5px;color:#805666;font-size:13px;font-weight:800}
+html .marker-catalog-picker input,html .marker-stock-picker input{width:100%;min-width:0;min-height:44px;padding:9px 11px;border:1px solid #ecd4de;border-radius:11px;background:#fff;color:#583543;font-size:15px}
+html .marker-catalog-results{display:grid;align-content:start;gap:5px;height:190px;overflow:auto;overscroll-behavior:contain;border:1px solid #f0dce3;border-radius:11px;background:#fffafd;padding:5px}
+html .marker-catalog-search-state{display:grid;place-items:center;height:100%;margin:0;padding:8px;color:#a17f8c;font-size:11px;text-align:center}
+html .marker-stock-suggestions{display:grid;gap:5px;max-height:230px;overflow:auto}
+html .marker-catalog-result,html .marker-stock-suggestions>button{display:grid;grid-template-columns:25px minmax(0,1fr);align-items:center;gap:8px;width:100%;min-height:47px;padding:7px 9px;border:1px solid #f0dce3;border-radius:11px;background:#fff;text-align:left;color:#704857;cursor:pointer;-webkit-tap-highlight-color:transparent}
+html .marker-catalog-result:active,html .marker-stock-suggestions>button:active{transform:scale(.99);background:#fff2f6}
+html .marker-catalog-result:focus-visible,html .marker-stock-suggestions>button:focus-visible{outline:2px solid #e99ab6;outline-offset:2px}
+html .marker-catalog-result>i,html .marker-stock-suggestions>button>i,html .marker-catalog-selected>i,html .marker-stock-selected>i{width:22px;height:22px;border:1px solid #d9c5cc;border-radius:7px;background:#fff}
+html .marker-catalog-result>span,html .marker-stock-suggestions>button>span,html .marker-catalog-selected>span,html .marker-stock-selected>span{display:grid;gap:2px;min-width:0}
+html .marker-catalog-result b,html .marker-stock-suggestions>button b,html .marker-catalog-selected b,html .marker-stock-selected b{font-size:12px;overflow-wrap:anywhere}
+html .marker-catalog-result small,html .marker-stock-suggestions>button small,html .marker-catalog-selected small,html .marker-stock-selected small{color:#a17f8c;font-size:10px;overflow-wrap:anywhere}
+html .marker-catalog-selected,html .marker-stock-selected{display:grid;grid-template-columns:25px minmax(0,1fr) auto;align-items:center;gap:8px;padding:9px;border:1px solid #edc8d5;border-radius:12px;background:#fff5f8}
+html .marker-catalog-selected .text-action,html .marker-stock-selected .text-action{min-height:34px;padding:6px 8px;font-size:11px}
+html .marker-page-symbol{display:grid;gap:5px;color:#805666;font-size:12px;font-weight:800}
+html .marker-page-symbol input{min-height:42px}
+html .marker-manual-fallback{min-height:38px;padding:8px 10px;border:1px dashed #e9b9ca;border-radius:11px;background:#fffafd;color:#bd5d80;font-size:12px;font-weight:800;cursor:pointer;-webkit-tap-highlight-color:transparent}
+html .marker-manual-fallback:focus-visible{outline:2px solid #e99ab6;outline-offset:2px}
+html .marker-stock-picker{display:grid;gap:8px}
+html .marker-stock-selected{grid-template-columns:25px minmax(0,1fr) auto}
+html .marker-stock-selected .marker-stock-quantity{grid-column:1 / -1}
+html .marker-stock-fields>.marker-manual-fallback{grid-column:1 / -1}
+
+/* Imported book legends are reference data, separate from user palettes. */
+html .reference-palette-panel{margin:10px 0 0;border:1px solid #ead9be;border-radius:13px;background:linear-gradient(145deg,#fffdf4,#fffafd);overflow:hidden}
+html .reference-palette-toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:54px;padding:9px 12px;border:0;background:transparent;color:#654b38;text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent}
+html .reference-palette-toggle>span{display:grid;gap:3px;min-width:0}
+html .reference-palette-toggle b{font-size:13px}
+html .reference-palette-toggle small{color:#987650;font-size:11px;font-weight:500}
+html .reference-palette-toggle>i{flex:none;color:#987650;font-size:16px;font-style:normal}
+html .reference-palette-toggle:focus-visible{outline:2px solid #e99ab6;outline-offset:-2px}
+html .reference-palette-empty{margin:0;padding:10px 12px;color:#987650;font-size:12px}
+html .reference-palette-pages{display:grid;gap:10px;max-height:35vh;overflow:auto;padding:0 10px 10px;overscroll-behavior:contain}
+html .reference-palette-page h4{margin:8px 0 6px;color:#765a45;font-size:12px}
+html .reference-palette-page h4 small{font-weight:500}
+html .reference-palette-cells{display:grid;gap:5px}
+html .reference-palette-cell{display:grid;grid-template-columns:24px 20px minmax(0,1fr) 20px;align-items:center;gap:7px;width:100%;min-height:40px;padding:5px 7px;border:1px solid #f0e6d8;border-radius:9px;background:#fff;font:inherit;font-size:11px;color:#785c4d;text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent}
+html .reference-palette-cell:active{background:#fff3f7;transform:scale(.995)}
+html .reference-palette-cell:focus-visible{outline:2px solid #e99ab6;outline-offset:1px}
+html .reference-palette-cell:disabled{cursor:default;opacity:.65}
+html .reference-palette-cell.is-added{border-color:#cfe5d1;background:#f2faf2}
+html .reference-palette-cell>b{color:#c76b8c;font-size:13px;text-align:center}
+html .reference-palette-cell>i{width:18px;height:18px;border:1px solid #ddd0c5;border-radius:6px}
+html .reference-palette-cell>span{min-width:0;overflow-wrap:anywhere}
+html .reference-palette-cell>span small{display:block;color:#a48e7d;font-size:10px}
+html .reference-palette-cell>span small.reference-palette-added-note{color:#5e9b68;font-weight:700}
+html .reference-palette-cell.is-added>strong{color:#5e9b68}
+html .reference-palette-cell>strong{color:#c76b8c;font-size:18px;text-align:center}
+@media(max-width:430px){html .reference-palette-panel{padding:10px}html .marker-catalog-selected,html .marker-stock-selected{grid-template-columns:22px minmax(0,1fr);gap:7px}html .marker-catalog-selected .text-action,html .marker-stock-selected .text-action{grid-column:2;justify-self:start}}

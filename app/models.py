@@ -101,6 +101,11 @@ class TrackerUser(TimestampedModel):
         default=True,
         help_text='Другие пользователи смогут импортировать палитры этого пользователя.',
     )
+    marker_creation_blocked = models.BooleanField(
+        'Запретить создание новых маркеров',
+        default=False,
+        help_text='Пользователь сможет пользоваться каталогом, но не сможет добавлять новые позиции.',
+    )
     webapp_viewport_width = models.PositiveIntegerField('Ширина WebApp', null=True, blank=True)
     webapp_viewport_height = models.PositiveIntegerField('Высота WebApp', null=True, blank=True)
 
@@ -237,6 +242,38 @@ class ColoringPage(TimestampedModel):
             raise ValidationError({'spread_end': 'Последняя страница должна быть больше первой.'})
 
 
+class ReferencePagePalette(TimestampedModel):
+    """Imported page reference data, separate from users' shareable palettes."""
+
+    STATUS_ACCEPTED = 'accepted'
+    STATUS_DRAFT = 'draft'
+    STATUS_CHOICES = (
+        (STATUS_ACCEPTED, 'Принятая легенда'),
+        (STATUS_DRAFT, 'Черновик'),
+    )
+
+    book = models.ForeignKey(ColoringBook, on_delete=models.CASCADE, related_name='reference_palettes')
+    page_number = models.PositiveIntegerField('Физическая страница')
+    status = models.CharField('Статус источника', max_length=16, choices=STATUS_CHOICES)
+    variant_name = models.CharField('Вариант раскладки', max_length=64, blank=True)
+    source_label = models.CharField('Метка данных', max_length=32, blank=True)
+    payload = models.JSONField('Легенда страницы', default=dict)
+
+    class Meta:
+        verbose_name = 'Справочная легенда страницы'
+        verbose_name_plural = 'Справочные легенды страниц'
+        ordering = ('book_id', 'page_number', 'status')
+        constraints = [
+            models.UniqueConstraint(
+                fields=('book', 'page_number', 'status', 'variant_name'),
+                name='unique_reference_palette_book_page_status_variant',
+            )
+        ]
+
+    def __str__(self):
+        return f'{self.book}: стр. {self.page_number} · {self.get_status_display()}'
+
+
 class UserBook(TimestampedModel):
     book = models.ForeignKey(ColoringBook, on_delete=models.CASCADE, related_name='user_books')
     user = models.ForeignKey(TrackerUser, on_delete=models.CASCADE, related_name='books')
@@ -333,6 +370,9 @@ class Marker(TimestampedModel):
 
     symbol = models.CharField('Базовый значок', max_length=32, blank=True)
     number = models.CharField('Номер', max_length=64)
+    series = models.CharField('Серия / набор', max_length=128, blank=True)
+    shade_name = models.CharField('Название оттенка', max_length=128, blank=True)
+    hex_color = models.CharField('HEX оттенка', max_length=7, blank=True)
     manufacturer = models.CharField(
         'Производитель', max_length=32, choices=MARKER_MANUFACTURER_CHOICES, default='unknown'
     )
@@ -343,6 +383,11 @@ class Marker(TimestampedModel):
         null=True,
         blank=True,
         related_name='created_markers',
+    )
+    is_hidden = models.BooleanField(
+        'Скрыт из пользовательского каталога',
+        default=False,
+        help_text='Скрывает позицию из поиска; старые палитры и история сохраняются.',
     )
 
     class Meta:
@@ -358,6 +403,31 @@ class Marker(TimestampedModel):
 
     def __str__(self):
         return f'{self.get_manufacturer_display()} {self.symbol} {self.number}'.strip()
+
+
+class MarkerSet(TimestampedModel):
+    """A catalogued product line or set, optionally linked to its shade entries."""
+
+    manufacturer = models.CharField(
+        'Производитель', max_length=32, choices=MARKER_MANUFACTURER_CHOICES
+    )
+    marker_type = models.CharField('Тип', max_length=16, choices=MARKER_TYPES)
+    name = models.CharField('Серия / набор', max_length=128)
+    markers = models.ManyToManyField(Marker, related_name='sets', blank=True)
+
+    class Meta:
+        verbose_name = 'Серия / набор маркеров'
+        verbose_name_plural = 'Серии и наборы маркеров'
+        ordering = ('manufacturer', 'name')
+        constraints = [
+            models.UniqueConstraint(
+                fields=('manufacturer', 'marker_type', 'name'),
+                name='unique_marker_set_brand_type_name',
+            )
+        ]
+
+    def __str__(self):
+        return f'{self.get_manufacturer_display()} · {self.name}'
 
 
 class MarkerPalette(TimestampedModel):

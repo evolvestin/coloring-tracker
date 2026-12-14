@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 
 from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
-from django.core.exceptions import RequestDataTooBig
+from django.core.exceptions import PermissionDenied, RequestDataTooBig
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.http import JsonResponse
@@ -44,6 +44,7 @@ from app.models import (
     MarkerPalette,
     MarkerPaletteItem,
     MarkerStock,
+    ReferencePagePalette,
     RandomizerRun,
     StarDonation,
     TrackerUser,
@@ -510,7 +511,6 @@ def tracker_catalog(request):
                     'id': book.id,
                     'title': book.title,
                     'author': book.author,
-                    'cover': book.cover.url if book.cover else '',
                     'cover_preview': book.cover_preview.url if book.cover_preview else '',
                     'pages': book.total_pages_count,
                     'spreads': book.spreads_count,
@@ -540,7 +540,6 @@ def tracker_catalog_book_detail(request, book_id):
                 'author': book.author,
                 'publisher': book.publisher,
                 'description': book.description,
-                'cover': book.cover.url if book.cover else '',
                 'cover_preview': book.cover_preview.url if book.cover_preview else '',
                 'pages': book.total_pages_count,
                 'spreads': book.spreads_count,
@@ -1272,6 +1271,48 @@ def tracker_work(request, user_book_id, page_id):
     )
 
 
+@require_http_methods(['GET'])
+def tracker_reference_palette(request, user_book_id, page_id):
+    user_book = get_object_or_404(user_books(request), pk=user_book_id)
+    page = get_object_or_404(ColoringPage, pk=page_id, book=user_book.book)
+    existing_markers = {
+        (
+            MARKER_MANUFACTURER_LABELS.get(item.marker.manufacturer, '').casefold(),
+            item.marker.number.strip().upper(),
+        )
+        for item in MarkerPaletteItem.objects.filter(
+            palette__user_book=user_book,
+            palette__page=page,
+        ).select_related('marker')
+    }
+    page_end = page.spread_end or page.number
+    palettes = ReferencePagePalette.objects.filter(
+        book=user_book.book,
+        page_number__gte=page.number,
+        page_number__lte=page_end,
+        status=ReferencePagePalette.STATUS_ACCEPTED,
+    ).order_by('page_number', 'variant_name')
+    return JsonResponse({
+        'palettes': [
+            {
+                'page_number': palette.page_number,
+                'variant_name': palette.variant_name,
+                'cells': [
+                    {
+                        **cell,
+                        'already_added': (
+                            str((cell.get('top_shade') or {}).get('brand') or '').casefold(),
+                            str((cell.get('top_shade') or {}).get('number') or '').strip().upper(),
+                        ) in existing_markers,
+                    }
+                    for cell in palette.payload.get('cells', [])
+                ],
+            }
+            for palette in palettes
+        ]
+    })
+
+
 @csrf_exempt
 @require_http_methods(['POST', 'DELETE'])
 def tracker_color_code(request, user_book_id, page_id):
@@ -1319,6 +1360,9 @@ def marker_data(marker):
         'id': marker.id,
         'symbol': marker.symbol,
         'number': marker.number,
+        'series': marker.series,
+        'shade_name': marker.shade_name,
+        'hex_color': marker.hex_color,
         'manufacturer': marker.manufacturer,
         'manufacturer_label': MARKER_MANUFACTURER_LABELS.get(marker.manufacturer, 'Не указан'),
         'marker_type': marker.marker_type,
@@ -1384,14 +1428,26 @@ def palette_scope(request, user_book_id, page_id):
 @require_http_methods(['GET'])
 def tracker_markers(request):
     query = request.GET.get('q', '').strip()[:MARKER_NUMBER_LIMIT]
-    markers = Marker.objects.all()
+    markers = Marker.objects.filter(is_hidden=False)
     if query:
-        markers = markers.filter(
-            Q(symbol__icontains=query)
-            | Q(number__icontains=query)
-            | Q(manufacturer__icontains=query)
-            | Q(palette_items__symbol__icontains=query)
-        ).distinct()
+        label_codes = [
+            value for value, label in MARKER_MANUFACTURERS if query.casefold() in label.casefold()
+        ]
+        for term in query.split()[:5]:
+            condition = (
+                Q(symbol__icontains=term)
+                | Q(number__icontains=term)
+                | Q(manufacturer__icontains=term)
+                | Q(series__icontains=term)
+                | Q(shade_name__icontains=term)
+                | Q(hex_color__icontains=term)
+                | Q(sets__name__icontains=term)
+                | Q(palette_items__symbol__icontains=term)
+            )
+            if label_codes:
+                condition |= Q(manufacturer__in=label_codes)
+            markers = markers.filter(condition)
+        markers = markers.distinct()
     return JsonResponse({
         'markers': [marker_data(marker) for marker in markers[:MARKER_SUGGESTION_LIMIT]],
         'manufacturers': [
@@ -1399,6 +1455,28 @@ def tracker_markers(request):
         ],
         'marker_types': [{'value': value, 'label': label} for value, label in MARKER_TYPES],
     })
+
+
+def get_or_create_user_marker(*, user, manufacturer, marker_type, number, symbol):
+    with transaction.atomic():
+        locked_user = TrackerUser.objects.select_for_update().get(pk=user.pk)
+        marker = Marker.objects.filter(
+            manufacturer=manufacturer,
+            marker_type=marker_type,
+            number=number,
+        ).first()
+        if marker:
+            if marker.is_hidden:
+                raise ValueError('Эта позиция скрыта из каталога. Обратитесь к администратору.')
+            return marker, False
+        if locked_user.marker_creation_blocked:
+            raise PermissionDenied('Для вашего аккаунта отключено создание новых маркеров.')
+        return Marker.objects.get_or_create(
+            manufacturer=manufacturer,
+            marker_type=marker_type,
+            number=number,
+            defaults={'symbol': symbol, 'created_by': locked_user},
+        )
 
 
 @csrf_exempt
@@ -1478,11 +1556,12 @@ def tracker_palette(request, user_book_id, page_id):
                     raise ValueError('Выберите тип: маркер или ручка.')
                 if len(symbol) > MARKER_SYMBOL_LIMIT or len(number) > MARKER_NUMBER_LIMIT:
                     raise ValueError('Значок или номер расходника слишком длинный.')
-                marker, created = Marker.objects.get_or_create(
+                marker, created = get_or_create_user_marker(
+                    user=user_book.user,
                     manufacturer=manufacturer,
                     marker_type=marker_type,
                     number=number,
-                    defaults={'symbol': symbol, 'created_by': user_book.user},
+                    symbol=symbol,
                 )
                 if not marker.symbol:
                     marker.symbol = symbol
@@ -1496,6 +1575,8 @@ def tracker_palette(request, user_book_id, page_id):
             if not symbol or len(symbol) > MARKER_SYMBOL_LIMIT:
                 raise ValueError('Укажите значок не длиннее 32 символов.')
             items.append({'marker_id': marker.id, 'symbol': symbol, 'usage_level': usage_level})
+    except PermissionDenied as exc:
+        return JsonResponse({'error': str(exc)}, status=403)
     except (Marker.DoesNotExist, TypeError, ValueError) as exc:
         return JsonResponse({'error': str(exc) or 'Не удалось распознать позицию.'}, status=400)
 
@@ -1771,11 +1852,12 @@ def tracker_marker_stock(request):
                         raise ValueError('Выберите производителя из списка.')
                     if marker_type not in MARKER_TYPE_CODES:
                         raise ValueError('Выберите тип маркера или ручки.')
-                    marker, _ = Marker.objects.get_or_create(
+                    marker, _ = get_or_create_user_marker(
+                        user=user,
                         manufacturer=manufacturer,
                         marker_type=marker_type,
                         number=number,
-                        defaults={'symbol': symbol, 'created_by': user},
+                        symbol=symbol,
                     )
                     if not marker.symbol:
                         marker.symbol = symbol
@@ -1789,6 +1871,8 @@ def tracker_marker_stock(request):
                 MarkerStock.objects.update_or_create(
                     user=user, marker=marker, defaults={'quantity': quantity}
                 )
+    except PermissionDenied as exc:
+        return JsonResponse({'error': str(exc)}, status=403)
     except (json.JSONDecodeError, Marker.DoesNotExist, TypeError, ValueError) as exc:
         return JsonResponse({'error': str(exc) or 'Не удалось распознать запасы.'}, status=400)
     return JsonResponse({'saved': len(items)})

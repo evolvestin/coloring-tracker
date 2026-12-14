@@ -1,8 +1,9 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 
 const props = defineProps({ userBookId: { type: [String, Number], required: true }, pageId: { type: [String, Number], required: true }, embedded: { type: Boolean, default: false } })
+const emit = defineEmits(['palette-changed'])
 const open = ref(props.embedded)
 const loading = ref(false)
 const saving = ref(false)
@@ -19,6 +20,12 @@ const editingIndex = ref(null)
 const editDraft = ref(null)
 const editError = ref('')
 const suggestions = ref([])
+const catalogSearch = ref('')
+const catalogSuggestions = ref([])
+const catalogLoading = ref(false)
+const selectedCatalogMarker = ref(null)
+const manualMarkerCreation = ref(false)
+let catalogSearchVersion = 0
 const pendingImport = ref(null)
 const deleteConfirmIndex = ref(null)
 const deleteFromEditor = ref(false)
@@ -38,6 +45,9 @@ function cloneItems(items = []) {
     number: item.marker?.number || item.number || '',
     manufacturer: item.marker?.manufacturer || item.manufacturer || '',
     marker_type: item.marker?.marker_type || item.marker_type || '',
+    series: item.marker?.series || '',
+    shade_name: item.marker?.shade_name || '',
+    hex_color: item.marker?.hex_color || '',
     usage_level: item.usage_level || '',
   }))
 }
@@ -76,18 +86,27 @@ async function openPanel() {
   if (open.value) await loadPanel()
 }
 function openOwnForm() { formOpen.value = true }
+function addMarkerFromSummary() {
+  openOwnForm()
+  openNewRowEditor()
+}
 function cancelOwnForm() {
   rows.value = cloneItems(palette.value?.items)
   formOpen.value = false
   editDraft.value = null
   error.value = ''
+  emit('palette-changed')
 }
 function blankRow() { return { marker_id: null, symbol: '', number: '', manufacturer: '', marker_type: '', usage_level: '' } }
 function openRowEditor(index) {
+  catalogSearchVersion += 1
+  catalogLoading.value = false
   editingIndex.value = index
   editDraft.value = { ...rows.value[index] }
   editError.value = ''
   suggestions.value = []
+  manualMarkerCreation.value = true
+  selectedCatalogMarker.value = null
 }
 function openNewRowEditor() {
   if (rows.value.length >= 30) return
@@ -95,6 +114,12 @@ function openNewRowEditor() {
   editDraft.value = blankRow()
   editError.value = ''
   suggestions.value = []
+  catalogSearch.value = ''
+  catalogSearchVersion += 1
+  catalogLoading.value = false
+  catalogSuggestions.value = []
+  selectedCatalogMarker.value = null
+  manualMarkerCreation.value = false
 }
 function clearRowGestureTimer() {
   if (rowGestureTimer) clearTimeout(rowGestureTimer)
@@ -204,10 +229,122 @@ async function findMarkers() {
     suggestions.value = result.markers || []
   } catch { suggestions.value = [] }
 }
+async function searchCatalogMarkers() {
+  const version = ++catalogSearchVersion
+  const query = catalogSearch.value.trim()
+  selectedCatalogMarker.value = null
+  editDraft.value.marker_id = null
+  if (query.length < 2) {
+    catalogSuggestions.value = []
+    catalogLoading.value = false
+    return
+  }
+  catalogLoading.value = true
+  try {
+    const result = await api(`/api/tracker/markers/?q=${encodeURIComponent(query)}`)
+    if (version === catalogSearchVersion) catalogSuggestions.value = result.markers || []
+  } catch {
+    if (version === catalogSearchVersion) catalogSuggestions.value = []
+  } finally {
+    if (version === catalogSearchVersion) catalogLoading.value = false
+  }
+}
+function selectCatalogMarker(marker) {
+  catalogSearchVersion += 1
+  catalogLoading.value = false
+  selectedCatalogMarker.value = marker
+  editDraft.value.marker_id = marker.id
+  if (!editDraft.value.symbol?.trim()) editDraft.value.symbol = marker.symbol || marker.number
+  editDraft.value.number = marker.number
+  editDraft.value.manufacturer = marker.manufacturer || ''
+  editDraft.value.marker_type = marker.marker_type || ''
+  editDraft.value.series = marker.series || ''
+  editDraft.value.shade_name = marker.shade_name || ''
+  editDraft.value.hex_color = marker.hex_color || ''
+  catalogSuggestions.value = []
+}
+async function addReferenceMarker(cell) {
+  const shade = cell?.top_shade
+  if (!shade?.brand || !shade?.number) {
+    notice.value = 'Для этого цвета в данных книги не указан номер маркера.'
+    formOpen.value = true
+    return 'missing'
+  }
+  if (loading.value) {
+    notice.value = 'Подождите, пока загрузится ваша палитра.'
+    return 'loading'
+  }
+  if (!palette.value) await loadPanel()
+  error.value = ''
+  notice.value = ''
+  formOpen.value = true
+  const query = `${shade.brand} ${shade.number}`.trim()
+  try {
+    const result = await api(`/api/tracker/markers/?q=${encodeURIComponent(query)}`)
+    const brand = shade.brand.trim().toLocaleLowerCase()
+    const number = String(shade.number).trim().toLocaleUpperCase()
+    const marker = (result.markers || []).find(item =>
+      String(item.number).trim().toLocaleUpperCase() === number
+      && String(item.manufacturer_label || '').trim().toLocaleLowerCase() === brand,
+    )
+    if (!marker) {
+      openNewRowEditor()
+      catalogSearch.value = query
+      await searchCatalogMarkers()
+      notice.value = 'Выберите этот цвет из каталога. Если его нет, можно внести вручную.'
+      return 'select'
+    }
+    if (rows.value.some(row => row.marker_id === marker.id)) {
+      notice.value = `${marker.manufacturer_label} · ${marker.number} уже есть в вашей палитре.`
+      await nextTick()
+      document.querySelector('.page-modal')?.scrollTo({ top: 0, behavior: 'smooth' })
+      return 'already'
+    }
+    if (rows.value.length >= 30) {
+      notice.value = 'В палитре уже 30 позиций — сначала удалите одну из них.'
+      return 'limit'
+    }
+    rows.value.push({
+      marker_id: marker.id,
+      symbol: String(cell.symbol || marker.symbol || '').trim(),
+      number: marker.number,
+      manufacturer: marker.manufacturer,
+      marker_type: marker.marker_type,
+      series: marker.series || '',
+      shade_name: marker.shade_name || shade.name || '',
+      hex_color: marker.hex_color || shade.hex || '',
+      usage_level: '',
+    })
+    notice.value = `${marker.manufacturer_label} · ${marker.number} добавлен. Сохраните палитру.`
+    await nextTick()
+    document.querySelector('.page-modal')?.scrollTo({ top: 0, behavior: 'smooth' })
+    return 'added'
+  } catch (err) {
+    error.value = err.message || 'Не удалось найти маркер в каталоге.'
+    return 'error'
+  }
+}
+function hasReferenceMarker(cell) {
+  const shade = cell?.top_shade
+  if (!shade?.brand || !shade?.number) return false
+  const brand = shade.brand.trim().toLocaleLowerCase()
+  const number = String(shade.number).trim().toLocaleUpperCase()
+  return rows.value.some(row =>
+    String(row.number || '').trim().toLocaleUpperCase() === number
+    && String(manufacturerOptions.value.find(option => option.value === row.manufacturer)?.label || '').trim().toLocaleLowerCase() === brand,
+  )
+}
+function useManualMarkerEntry() {
+  catalogSearchVersion += 1
+  catalogLoading.value = false
+  manualMarkerCreation.value = true
+  selectedCatalogMarker.value = null
+  editDraft.value.marker_id = null
+}
 function chooseMarker(marker) {
   if (!editDraft.value) return
   editDraft.value.marker_id = marker.id
-  editDraft.value.symbol = marker.symbol
+  if (editingIndex.value !== null) editDraft.value.symbol = marker.symbol
   editDraft.value.number = marker.number
   editDraft.value.manufacturer = marker.manufacturer || ''
   editDraft.value.marker_type = marker.marker_type || ''
@@ -256,8 +393,10 @@ async function save() {
     rows.value = cloneItems(result.palette?.items)
     formOpen.value = false
     notice.value = 'Палитра сохранена.'
+    emit('palette-changed')
   } catch (err) { error.value = err.message } finally { saving.value = false }
 }
+defineExpose({ addReferenceMarker, hasReferenceMarker })
 watch(() => props.pageId, () => {
   palette.value = null
   rows.value = []
@@ -291,7 +430,7 @@ onBeforeUnmount(() => clearRowGestureTimer())
           <div v-if="pendingImport" class="import-preview"><b>{{ importQuestion }}</b><p class="palette-muted">{{ pendingImport.items.length }} {{ pendingImport.items.length === 1 ? 'позиция' : pendingImport.items.length < 5 ? 'позиции' : 'позиций' }}: {{ pendingImport.items.map(item => `${item.marker.marker_type_label} ${item.marker.number}`).join(', ') }}</p><div class="confirm-actions"><button type="button" class="text-action" @click="pendingImport = null">Назад</button><button type="button" class="primary" @click="usePreview">{{ saving ? 'Добавляем…' : importButtonLabel }}</button></div></div>
         </div>
         <div v-if="rows.length && !formOpen" class="own-palette-summary">
-          <div class="own-palette-summary-head"><b>Моя палитра <small>{{ rows.length }} поз.</small></b></div>
+          <div class="own-palette-summary-head"><b>Моя палитра <small>{{ rows.length }} поз.</small></b><button type="button" class="add-marker-button" :disabled="rows.length >= 30" @click="addMarkerFromSummary">+ Выбрать маркер</button></div>
           <div class="own-palette-list">
             <div v-for="(row, index) in rows" :key="`${row.marker_id || row.number}-${index}`" class="own-palette-row own-palette-row--interactive" :style="swipeIndex === index ? { transform: `translateX(${swipeOffset}px)` } : undefined" :class="{ 'own-palette-row--dragging': swipeDragging && swipeIndex === index }" @pointerdown="startRowGesture($event, index)" @pointermove="moveRowGesture" @pointerup="finishRowGesture" @pointercancel="finishRowGesture">
               <b class="own-palette-symbol">{{ row.symbol || '✦' }}</b><b class="own-palette-number">{{ row.number || 'Без номера' }}</b>
@@ -302,8 +441,8 @@ onBeforeUnmount(() => clearRowGestureTimer())
         </div>
         <button v-if="shared.length && !formOpen && !rows.length" type="button" class="palette-own-action" @click="openOwnForm">Заполнить свою палитру</button>
         <template v-if="formOpen">
-          <div class="palette-form-head"><div><b>Редактирование палитры</b><small>Измените нужную позицию или добавьте новую.</small></div><div class="palette-form-actions"><button v-if="palette?.items?.length" type="button" class="palette-cancel-action" @click="cancelOwnForm">Отмена</button><button type="button" class="add-marker-button" :disabled="rows.length >= 30" @click="openNewRowEditor">+ Добавить</button></div></div>
-          <div v-if="!rows.length" class="palette-empty">Палитра пока пустая. Добавьте маркер или ручку.</div>
+          <div class="palette-form-head"><div><b>Моя палитра</b><small>Добавьте использованные цвета для этой страницы.</small></div><div class="palette-form-actions"><button v-if="palette?.items?.length" type="button" class="palette-cancel-action" @click="cancelOwnForm">Отмена</button><button type="button" class="add-marker-button" :disabled="rows.length >= 30" @click="openNewRowEditor">+ Выбрать маркер</button></div></div>
+          <div v-if="!rows.length" class="palette-empty">Давайте начнём с готовых маркеров — нажмите «Выбрать маркер».</div>
           <div v-else class="own-palette-list own-palette-list--editing">
             <div v-for="(row, index) in rows" :key="index" class="own-palette-row own-palette-row--interactive">
               <b class="own-palette-symbol">{{ row.symbol || '✦' }}</b><b class="own-palette-number">{{ row.number || 'Без номера' }}</b>
@@ -313,13 +452,36 @@ onBeforeUnmount(() => clearRowGestureTimer())
           </div>
           <p class="marker-tip"><span>i</span>Номер: английские буквы, цифры, пробелы и дефисы.</p>
           <p v-if="error" class="form-error" role="alert">{{ error }}</p><p v-if="notice" class="palette-notice" role="status">✓ {{ notice }}</p>
-          <button type="button" class="primary palette-save" :disabled="saving" @click="save">{{ saving ? 'Сохраняем…' : 'Сохранить палитру' }}</button>
+          <button v-if="rows.length || palette?.items?.length" type="button" class="primary palette-save" :disabled="saving" @click="save">{{ saving ? 'Сохраняем…' : 'Сохранить палитру' }}</button>
         </template>
         <p v-else-if="error" class="form-error" role="alert">{{ error }}</p>
         <div v-if="editDraft" class="marker-edit-backdrop" @click.self="editDraft = null; suggestions = []">
           <section class="marker-edit-modal" role="dialog" aria-modal="true" :aria-label="editingIndex === null ? 'Добавить маркер' : `Редактировать ${rows[editingIndex].number}`">
             <h3>{{ editingIndex === null ? 'Новый маркер' : `Маркер ${rows[editingIndex].number}` }}</h3>
-            <div class="marker-edit-fields">
+            <div v-if="editingIndex === null && !manualMarkerCreation" class="marker-catalog-picker">
+              <label>Найдите готовый маркер или оттенок<input v-model="catalogSearch" type="search" placeholder="Бренд, серия, номер или HEX" autocomplete="off" @input="searchCatalogMarkers"></label>
+              <p class="palette-muted">Сначала выберите позицию из каталога.</p>
+              <div v-if="!selectedCatalogMarker" class="marker-catalog-results" aria-live="polite">
+                <p v-if="catalogLoading" class="marker-catalog-search-state">Ищем в каталоге…</p>
+                <template v-else-if="catalogSuggestions.length">
+                  <button v-for="marker in catalogSuggestions" :key="marker.id" type="button" class="marker-catalog-result" @click="selectCatalogMarker(marker)">
+                    <i v-if="marker.hex_color" :style="{ backgroundColor: marker.hex_color }" aria-hidden="true"></i>
+                    <span><b>{{ marker.manufacturer_label }} · {{ marker.number }}</b><small>{{ [marker.series, marker.shade_name].filter(Boolean).join(' · ') || marker.marker_type_label }}</small></span>
+                  </button>
+                </template>
+                <p v-else-if="catalogSearch.trim().length >= 2" class="marker-catalog-search-state">В каталоге ничего не найдено.</p>
+                <p v-else class="marker-catalog-search-state">Введите бренд, номер или название цвета.</p>
+              </div>
+              <div v-if="selectedCatalogMarker" class="marker-catalog-selected">
+                <i v-if="selectedCatalogMarker.hex_color" :style="{ backgroundColor: selectedCatalogMarker.hex_color }" aria-hidden="true"></i>
+                <span><b>{{ selectedCatalogMarker.manufacturer_label }} · {{ selectedCatalogMarker.number }}</b><small>{{ selectedCatalogMarker.series || selectedCatalogMarker.shade_name || selectedCatalogMarker.marker_type_label }}</small></span>
+                <button type="button" class="text-action" @click="selectedCatalogMarker = null; editDraft.marker_id = null">Сменить</button>
+              </div>
+              <label v-if="selectedCatalogMarker" class="marker-page-symbol">Значок на странице<input v-model="editDraft.symbol" maxlength="32" placeholder="Например, 1 или A"></label>
+              <button v-if="!selectedCatalogMarker" type="button" class="marker-manual-fallback" @click="useManualMarkerEntry">Не нашли нужный? Создать новую позицию</button>
+              <label v-if="selectedCatalogMarker" class="marker-edit-usage">Расход<select v-model="editDraft.usage_level"><option value="">Не знаю</option><option value="little">Немного</option><option value="medium">Средне</option><option value="much">Много</option></select></label>
+            </div>
+            <div v-else class="marker-edit-fields">
               <label>Значок<input v-model="editDraft.symbol" maxlength="32" placeholder="✦" @input="updateText(editDraft); findMarkers()"></label>
               <label>Номер<input v-model="editDraft.number" maxlength="64" pattern="[A-Z0-9 -]+" placeholder="599" inputmode="text" autocomplete="off" @input="updateNumber(editDraft); findMarkers()"><div v-if="suggestions.length" class="marker-suggestions marker-edit-suggestions"><button v-for="marker in suggestions" :key="marker.id" type="button" @click="chooseMarker(marker)"><b>{{ marker.manufacturer_label }} · {{ marker.marker_type_label }}</b><span>{{ marker.symbol }} {{ marker.number }}</span></button></div></label>
               <label>Производитель<select v-model="editDraft.manufacturer" @change="updateManufacturer(editDraft)"><option value="" disabled>Выберите</option><option v-if="editDraft.manufacturer && !manufacturerOptions.some(option => option.value === editDraft.manufacturer)" :value="editDraft.manufacturer">Не указан</option><option v-for="manufacturer in manufacturerOptions" :key="manufacturer.value" :value="manufacturer.value">{{ manufacturer.label }}</option></select></label>
