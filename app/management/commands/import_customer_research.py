@@ -299,7 +299,7 @@ class Command(BaseCommand):
             action = 'create'
             reason = 'Совпадений по названию в каталоге нет.'
             if explicit == 'new':
-                source_cover = item['original_cover'] or item['preview_cover']
+                source_cover = item['preview_cover'] or item['original_cover']
                 source_cover_hash = sha256_path(source_cover)
                 same_cover = []
                 if source_cover_hash:
@@ -369,7 +369,7 @@ class Command(BaseCommand):
             target = selected['book'] if selected else None
             if action == 'create' and not item['title']:
                 action, reason = 'conflict', 'Пустое название книги.'
-            cover = item['original_cover'] or item['preview_cover']
+            cover = item['preview_cover'] or item['original_cover']
             plan.append({
                 'item': item,
                 'action': action,
@@ -378,7 +378,7 @@ class Command(BaseCommand):
                 'candidate_ids': sorted({row['book'].pk for row in exact + core}),
                 'candidate_titles': sorted({row['book'].title for row in exact + core}),
                 'cover': cover,
-                'cover_kind': 'original' if item['original_cover'] else 'preview' if item['preview_cover'] else 'missing',
+                'cover_kind': 'preview' if item['preview_cover'] else 'original' if item['original_cover'] else 'missing',
             })
         return plan
 
