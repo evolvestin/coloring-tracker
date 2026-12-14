@@ -561,7 +561,7 @@ class Command(BaseCommand):
 
     def apply_books(self, plan):
         created_books = matched_books = pages_created = pages_preserved = page_conflicts = 0
-        covers_added = covers_original = covers_preview = 0
+        covers_added = covers_database_original = covers_original = covers_preview = 0
         page_conflict_details = []
         source_to_book = {}
         for row in plan:
@@ -611,18 +611,27 @@ class Command(BaseCommand):
             if to_create:
                 ColoringPage.objects.bulk_create(to_create)
                 pages_created += len(to_create)
-            if row['cover'] and not book.cover:
-                cover_path = row['cover']
-                stem = re.sub(r'[^a-zA-Z0-9_-]+', '-', normalize_title(item['title'])).strip('-')[:70] or 'book-cover'
-                filename = f'{stem}{cover_path.suffix.lower()}'
-                with cover_path.open('rb') as source:
-                    book.cover.save(filename, File(source), save=False)
-                with cover_path.open('rb') as source:
-                    book.cover_original.save(filename, File(source), save=False)
-                book.save()
-                covers_added += 1
-                covers_original += row['cover_kind'] == 'original'
-                covers_preview += row['cover_kind'] == 'preview'
+            if not book.cover:
+                if book.cover_original:
+                    cover_path = Path(book.cover_original.name)
+                    with book.cover_original.open('rb') as source:
+                        book.cover.save(cover_path.name, File(source), save=False)
+                    book.save()
+                    covers_added += 1
+                    covers_database_original += 1
+                elif row['cover']:
+                    cover_path = row['cover']
+                    stem = re.sub(r'[^a-zA-Z0-9_-]+', '-', normalize_title(item['title'])).strip('-')[:70] or 'book-cover'
+                    filename = f'{stem}{cover_path.suffix.lower()}'
+                    with cover_path.open('rb') as source:
+                        book.cover.save(filename, File(source), save=False)
+                    if row['cover_kind'] == 'original':
+                        with cover_path.open('rb') as source:
+                            book.cover_original.save(filename, File(source), save=False)
+                    book.save()
+                    covers_added += 1
+                    covers_original += row['cover_kind'] == 'original'
+                    covers_preview += row['cover_kind'] == 'preview'
         preflight = (
             self.preflight_book_summary
             if hasattr(self, 'preflight_book_summary')
@@ -637,6 +646,7 @@ class Command(BaseCommand):
             'page_conflicts_skipped': page_conflicts,
             'page_conflict_details': page_conflict_details,
             'covers_added': covers_added,
+            'covers_database_original_added': covers_database_original,
             'covers_original_added': covers_original,
             'covers_preview_added': covers_preview,
         })
