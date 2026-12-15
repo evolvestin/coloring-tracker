@@ -7,6 +7,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
+from contextlib import nullcontext
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path, PurePosixPath
@@ -26,7 +27,8 @@ class TelegramBackupError(RuntimeError):
     """Raised when Telegram cannot accept or return a backup artifact."""
 
 
-MANIFEST_FORMAT = 'assethub-telegram-backup-v2'
+LEGACY_MANIFEST_FORMAT = 'assethub-telegram-backup-v2'
+MANIFEST_FORMAT = 'assethub-telegram-backup-v3'
 
 
 def _file_id_caption(file_id: str) -> str:
@@ -73,6 +75,8 @@ def create_backup_archive(
 def extract_backup_archive(
     archive_path: str | os.PathLike[str],
     destination: str | os.PathLike[str],
+    *,
+    include_media: bool = True,
 ) -> tuple[Path, Path | None]:
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
@@ -99,6 +103,8 @@ def extract_backup_archive(
                 target = destination / 'db.dump'
                 db_dump_path = target
             elif relative.parts[0] == 'media' and len(relative.parts) > 1:
+                if not include_media:
+                    continue
                 target = destination.joinpath(*relative.parts)
                 media_path = destination / 'media'
             else:
@@ -385,6 +391,49 @@ def _part_paths(path: str, workdir: str, part_size: int) -> list[tuple[int, str,
     return parts
 
 
+def _prepare_source_parts(
+    path: str, workdir: str, part_size: int
+) -> tuple[list[tuple[int, str, int, str]], str]:
+    total_size = os.path.getsize(path)
+    if part_size <= 0:
+        raise TelegramBackupError('Telegram backup part size must be positive')
+    if total_size == 0:
+        return [], hashlib.sha256(b'').hexdigest()
+
+    part_count = math.ceil(total_size / part_size)
+    file_digest = hashlib.sha256()
+    parts = []
+    with open(path, 'rb') as source:
+        remaining = total_size
+        for part_number in range(1, part_count + 1):
+            part_limit = min(part_size, remaining)
+            part_path = (
+                path
+                if part_count == 1
+                else os.path.join(workdir, f'part-{part_number:04d}')
+            )
+            part_digest = hashlib.sha256()
+            output_context = nullcontext(None) if part_count == 1 else open(part_path, 'wb')
+            written = 0
+            with output_context as output:
+                while written < part_limit:
+                    chunk = source.read(min(1024 * 1024, part_limit - written))
+                    if not chunk:
+                        raise TelegramBackupError('Backup source changed while being read')
+                    file_digest.update(chunk)
+                    part_digest.update(chunk)
+                    if output is not None:
+                        output.write(chunk)
+                    written += len(chunk)
+            if output is not None:
+                os.chmod(part_path, 0o644)
+            parts.append((part_number, part_path, written, part_digest.hexdigest()))
+            remaining -= written
+        if source.read(1) or os.path.getsize(path) != total_size:
+            raise TelegramBackupError('Backup source changed while being read')
+    return parts, file_digest.hexdigest()
+
+
 def _final_groups(items: list[dict]) -> list[list[dict]]:
     groups = [items[start : start + 10] for start in range(0, len(items), 10)]
     if len(groups) > 1 and len(groups[-1]) == 1:
@@ -392,13 +441,50 @@ def _final_groups(items: list[dict]) -> list[list[dict]]:
     return groups
 
 
-def upload_backup(path: str, *, source_filename: str | None = None) -> TelegramBackup:
-    source_filename = source_filename or os.path.basename(path)
-    size_bytes = os.path.getsize(path)
+def _backup_sources(database_path: str, media_root: str | os.PathLike[str] | None):
+    sources = [{'kind': 'database', 'path': 'database.dump', 'source_path': database_path}]
+    if media_root is None:
+        return sources
+    root = Path(media_root)
+    if not root.exists():
+        return sources
+    media_paths = sorted(
+        (path for path in root.rglob('*') if path.is_file() and not path.is_symlink()),
+        key=lambda path: path.relative_to(root).as_posix(),
+    )
+    sources.extend(
+        {
+            'kind': 'media',
+            'path': path.relative_to(root).as_posix(),
+            'source_path': str(path),
+        }
+        for path in media_paths
+    )
+    return sources
+
+
+def _upload_filename(kind: str, source_path: str, sequence: int, part_number: int) -> str:
+    if kind == 'database':
+        return f'database.dump.part-{part_number:04d}'
+    basename = PurePosixPath(source_path).name or 'file'
+    basename = basename[:160]
+    return f'media-{sequence:08d}-{basename}.part-{part_number:04d}'
+
+
+def upload_backup(
+    path: str,
+    *,
+    source_filename: str | None = None,
+    media_root: str | os.PathLike[str] | None = None,
+) -> TelegramBackup:
+    """Upload the database first, followed by independent media files and a manifest."""
+    source_filename = source_filename or 'coloring-tracker.backup'
+    sources = _backup_sources(path, media_root)
+    total_size = sum(os.path.getsize(item['source_path']) for item in sources)
     backup = TelegramBackup.objects.create(
         source_filename=source_filename,
-        size_bytes=size_bytes,
-        sha256=sha256_file(path) if size_bytes else '',
+        size_bytes=total_size,
+        sha256='',
     )
     os.makedirs(settings.TELEGRAM_BACKUP_SHARED_DIR, exist_ok=True)
     workdir = None
@@ -410,43 +496,100 @@ def upload_backup(path: str, *, source_filename: str | None = None) -> TelegramB
             prefix=f'{backup.id}-', dir=settings.TELEGRAM_BACKUP_SHARED_DIR
         )
         os.chmod(workdir, 0o755)
-        part_paths = _part_paths(path, workdir, settings.TELEGRAM_BACKUP_PART_SIZE_BYTES)
-        backup.part_count = len(part_paths)
-        backup.save(update_fields=('part_count', 'updated_at'))
-        part_metadata = [
-            (
-                number,
-                part_path,
-                part_size,
-                sha256_file(part_path),
-                f'{source_filename}.part-{number:04d}',
-            )
-            for number, part_path, part_size in part_paths
-        ]
 
-        staged_documents = []
-        for _number, part_path, _part_size, _part_hash, filename in part_metadata:
-            document = client.send_document(part_path, filename=filename, caption='')
-            staged_documents.append(document)
+        file_metadata = []
+        part_metadata = []
+        sequence = 0
+        for source_index, source in enumerate(sources, start=1):
+            source_size = os.path.getsize(source['source_path'])
+            source_workdir = os.path.join(workdir, f'source-{source_index:08d}')
+            os.mkdir(source_workdir)
+            source_parts, source_hash = _prepare_source_parts(
+                source['source_path'], source_workdir, settings.TELEGRAM_BACKUP_PART_SIZE_BYTES
+            )
+            file_parts = []
+            for part_number, part_path, part_size, part_hash in source_parts:
+                sequence += 1
+                filename = _upload_filename(
+                    source['kind'], source['path'], sequence, part_number
+                )
+                part = {
+                    'sequence': sequence,
+                    'part_number': part_number,
+                    'path': part_path,
+                    'filename': filename,
+                    'size_bytes': part_size,
+                    'sha256': part_hash,
+                    'file_id': '',
+                    'message_id': None,
+                    'file_unique_id': '',
+                }
+                file_parts.append(part)
+                part_metadata.append(part)
+            file_metadata.append(
+                {
+                    'kind': source['kind'],
+                    'path': source['path'],
+                    'size_bytes': source_size,
+                    'sha256': source_hash,
+                    'parts': file_parts,
+                }
+            )
+
+        if sum(item['size_bytes'] for item in file_metadata) != backup.size_bytes:
+            raise TelegramBackupError('Backup source files changed while being read')
+        backup.sha256 = file_metadata[0]['sha256']
+
+        backup.part_count = len(part_metadata)
+        backup.save(update_fields=('sha256', 'part_count', 'updated_at'))
+
+        for part in part_metadata:
+            document = client.send_document(
+                part['path'], filename=part['filename'], caption=''
+            )
+            part['file_id'] = document.file_id
+            part['message_id'] = document.message_id
+            part['file_unique_id'] = document.file_unique_id
             staged_message_ids.append(document.message_id)
 
         manifest = {
             'format': MANIFEST_FORMAT,
             'backup_id': str(backup.id),
             'source_filename': source_filename,
+            'environment': settings.ENVIRONMENT,
             'size_bytes': backup.size_bytes,
             'sha256': backup.sha256,
+            'part_count': backup.part_count,
             'parts': [
                 {
-                    'part_number': number,
-                    'filename': filename,
-                    'size_bytes': part_size,
-                    'sha256': part_hash,
-                    'file_id': staged_document.file_id,
+                    'sequence': part['sequence'],
+                    'part_number': part['part_number'],
+                    'filename': part['filename'],
+                    'size_bytes': part['size_bytes'],
+                    'sha256': part['sha256'],
+                    'file_id': part['file_id'],
                 }
-                for (number, _part_path, part_size, part_hash, filename), staged_document in zip(
-                    part_metadata, staged_documents, strict=True
-                )
+                for part in file_metadata[0]['parts']
+            ],
+            'files': [
+                {
+                    'kind': item['kind'],
+                    'path': item['path'],
+                    'size_bytes': item['size_bytes'],
+                    'sha256': item['sha256'],
+                    'parts': [
+                        {
+                            'sequence': part['sequence'],
+                            'part_number': part['part_number'],
+                            'filename': part['filename'],
+                            'size_bytes': part['size_bytes'],
+                            'sha256': part['sha256'],
+                            'file_id': part['file_id'],
+                        }
+                        for part in item['parts']
+                    ],
+                }
+                for item in file_metadata
             ],
         }
         manifest_path = os.path.join(workdir, f'{source_filename}.manifest.json')
@@ -463,14 +606,12 @@ def upload_backup(path: str, *, source_filename: str | None = None) -> TelegramB
         final_items = [
             {
                 'path': '',
-                'filename': filename,
-                'file_id': staged_document.file_id,
+                'filename': part['filename'],
+                'file_id': part['file_id'],
                 'caption': '',
-                'part_number': number,
+                'part_number': part['sequence'],
             }
-            for (number, _part_path, _part_size, _part_hash, filename), staged_document in zip(
-                part_metadata, staged_documents, strict=True
-            )
+            for part in part_metadata
         ]
         final_items.append(
             {
@@ -507,14 +648,14 @@ def upload_backup(path: str, *, source_filename: str | None = None) -> TelegramB
                 pass
         staged_message_ids = []
 
-        for number, _part_path, part_size, part_hash, filename in part_metadata:
-            document = final_part_documents[number]
+        for part in part_metadata:
+            document = final_part_documents[part['sequence']]
             TelegramBackupPart.objects.create(
                 backup=backup,
-                part_number=number,
-                filename=filename,
-                size_bytes=part_size,
-                sha256=part_hash,
+                part_number=part['sequence'],
+                filename=part['filename'],
+                size_bytes=part['size_bytes'],
+                sha256=part['sha256'],
                 message_id=document.message_id,
                 file_id=document.file_id,
                 file_unique_id=document.file_unique_id,
@@ -534,7 +675,6 @@ def upload_backup(path: str, *, source_filename: str | None = None) -> TelegramB
                 try:
                     client.set_backup_command(admin_id, backup.manifest_file_id)
                 except TelegramBackupError:
-                    # Telegram's command menu is a recovery copy, not part of backup integrity.
                     pass
         return backup
     except Exception as error:
@@ -572,6 +712,27 @@ def _strict_positive_integer(value: object) -> int:
     return value
 
 
+def _strict_nonnegative_integer(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError
+    return value
+
+
+def _valid_sha256(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
+
+
+def _safe_manifest_path(value: object) -> str:
+    if not isinstance(value, str) or not value or '\\' in value:
+        raise TelegramBackupError('Telegram manifest contains an unsafe file path')
+    path = PurePosixPath(value)
+    if not path.parts or path.is_absolute() or any(
+        part in {'', '.', '..'} for part in path.parts
+    ):
+        raise TelegramBackupError('Telegram manifest contains an unsafe file path')
+    return path.as_posix()
+
+
 def load_manifest(path: str | os.PathLike[str]) -> dict:
     try:
         with open(path, encoding='utf-8') as source:
@@ -579,8 +740,9 @@ def load_manifest(path: str | os.PathLike[str]) -> dict:
     except (OSError, json.JSONDecodeError) as error:
         raise TelegramBackupError('Telegram manifest is not valid JSON') from error
 
-    if not isinstance(manifest, dict) or manifest.get('format') != MANIFEST_FORMAT:
+    if not isinstance(manifest, dict):
         raise TelegramBackupError('Telegram manifest has an unsupported format')
+    manifest_format = manifest.get('format')
     try:
         backup_id = manifest['backup_id']
         if not isinstance(backup_id, str):
@@ -592,48 +754,151 @@ def load_manifest(path: str | os.PathLike[str]) -> dict:
     if (
         not isinstance(manifest.get('source_filename'), str)
         or not manifest['source_filename']
-        or not isinstance(manifest.get('sha256'), str)
-        or not re.fullmatch(r'[0-9a-f]{64}', manifest['sha256'])
-        or not isinstance(manifest.get('parts'), list)
-        or not manifest['parts']
+        or not _valid_sha256(manifest.get('sha256'))
     ):
         raise TelegramBackupError('Telegram manifest has invalid backup metadata')
 
-    parts = []
-    for expected_number, part in enumerate(manifest['parts'], start=1):
-        if not isinstance(part, dict):
-            raise TelegramBackupError('Telegram manifest contains an invalid part')
+    if manifest_format == LEGACY_MANIFEST_FORMAT:
+        if not isinstance(manifest.get('parts'), list) or not manifest['parts']:
+            raise TelegramBackupError('Telegram manifest has invalid backup metadata')
+        parts = []
+        for expected_number, part in enumerate(manifest['parts'], start=1):
+            if not isinstance(part, dict):
+                raise TelegramBackupError('Telegram manifest contains an invalid part')
+            try:
+                number = _strict_positive_integer(part['part_number'])
+                size = _strict_positive_integer(part['size_bytes'])
+            except (KeyError, TypeError, ValueError) as error:
+                raise TelegramBackupError(
+                    'Telegram manifest contains invalid part metadata'
+                ) from error
+            if (
+                number != expected_number
+                or not isinstance(part.get('filename'), str)
+                or not part['filename']
+                or not _valid_sha256(part.get('sha256'))
+            ):
+                raise TelegramBackupError('Telegram manifest contains invalid part metadata')
+            parts.append(
+                {
+                    'part_number': number,
+                    'filename': part['filename'],
+                    'size_bytes': size,
+                    'sha256': part['sha256'],
+                    'file_id': _validate_manifest_file_id(part.get('file_id')),
+                }
+            )
+        if sum(part['size_bytes'] for part in parts) != total_size:
+            raise TelegramBackupError('Telegram manifest part sizes do not match total size')
+        return {
+            'format': LEGACY_MANIFEST_FORMAT,
+            'backup_id': backup_id,
+            'source_filename': manifest['source_filename'],
+            'size_bytes': total_size,
+            'sha256': manifest['sha256'],
+            'parts': parts,
+            'part_count': len(parts),
+        }
+
+    if manifest_format != MANIFEST_FORMAT:
+        raise TelegramBackupError('Telegram manifest has an unsupported format')
+    raw_files = manifest.get('files')
+    if not isinstance(raw_files, list) or not raw_files:
+        raise TelegramBackupError('Telegram manifest has invalid file metadata')
+
+    files = []
+    expected_sequence = 1
+    seen_media_paths = set()
+    for file_index, item in enumerate(raw_files):
+        if not isinstance(item, dict):
+            raise TelegramBackupError('Telegram manifest contains invalid file metadata')
+        kind = item.get('kind')
+        relative_path = _safe_manifest_path(item.get('path'))
         try:
-            number = _strict_positive_integer(part['part_number'])
-            size = _strict_positive_integer(part['size_bytes'])
+            file_size = _strict_nonnegative_integer(item['size_bytes'])
         except (KeyError, TypeError, ValueError) as error:
-            raise TelegramBackupError('Telegram manifest contains invalid part metadata') from error
-        if (
-            number != expected_number
-            or not isinstance(part.get('filename'), str)
-            or not part['filename']
-            or not isinstance(part.get('sha256'), str)
-            or not re.fullmatch(r'[0-9a-f]{64}', part['sha256'])
-        ):
-            raise TelegramBackupError('Telegram manifest contains invalid part metadata')
-        parts.append(
+            raise TelegramBackupError('Telegram manifest contains invalid file metadata') from error
+        file_hash = item.get('sha256')
+        raw_parts = item.get('parts')
+        if not _valid_sha256(file_hash) or not isinstance(raw_parts, list):
+            raise TelegramBackupError('Telegram manifest contains invalid file metadata')
+
+        if file_index == 0:
+            if kind != 'database' or relative_path != 'database.dump' or file_size == 0:
+                raise TelegramBackupError('Telegram manifest must list the database first')
+        else:
+            if kind != 'media' or relative_path in seen_media_paths:
+                raise TelegramBackupError('Telegram manifest media order or paths are invalid')
+            seen_media_paths.add(relative_path)
+
+        parts = []
+        for expected_part_number, part in enumerate(raw_parts, start=1):
+            if not isinstance(part, dict):
+                raise TelegramBackupError('Telegram manifest contains an invalid part')
+            try:
+                sequence = _strict_positive_integer(part['sequence'])
+                part_number = _strict_positive_integer(part['part_number'])
+                part_size = _strict_positive_integer(part['size_bytes'])
+            except (KeyError, TypeError, ValueError) as error:
+                raise TelegramBackupError(
+                    'Telegram manifest contains invalid part metadata'
+                ) from error
+            if (
+                sequence != expected_sequence
+                or part_number != expected_part_number
+                or not isinstance(part.get('filename'), str)
+                or not part['filename']
+                or not _valid_sha256(part.get('sha256'))
+            ):
+                raise TelegramBackupError('Telegram manifest contains invalid part metadata')
+            parts.append(
+                {
+                    'sequence': sequence,
+                    'part_number': part_number,
+                    'filename': part['filename'],
+                    'size_bytes': part_size,
+                    'sha256': part['sha256'],
+                    'file_id': _validate_manifest_file_id(part.get('file_id')),
+                }
+            )
+            expected_sequence += 1
+
+        if sum(part['size_bytes'] for part in parts) != file_size:
+            if file_size != 0 or parts:
+                raise TelegramBackupError('Telegram manifest file sizes do not match their parts')
+        if not parts and (file_size != 0 or file_hash != hashlib.sha256(b'').hexdigest()):
+            raise TelegramBackupError('Telegram manifest has an invalid empty file')
+        files.append(
             {
-                'part_number': number,
-                'filename': part['filename'],
-                'size_bytes': size,
-                'sha256': part['sha256'],
-                'file_id': _validate_manifest_file_id(part.get('file_id')),
+                'kind': kind,
+                'path': relative_path,
+                'size_bytes': file_size,
+                'sha256': file_hash,
+                'parts': parts,
             }
         )
-    if sum(part['size_bytes'] for part in parts) != total_size:
-        raise TelegramBackupError('Telegram manifest part sizes do not match total size')
+
+    database_file = files[0]
+    if (
+        sum(item['size_bytes'] for item in files) != total_size
+        or manifest['sha256'] != database_file['sha256']
+    ):
+        raise TelegramBackupError('Telegram manifest totals do not match its files')
+    try:
+        declared_part_count = _strict_nonnegative_integer(manifest['part_count'])
+    except (KeyError, TypeError, ValueError) as error:
+        raise TelegramBackupError('Telegram manifest has an invalid part count') from error
+    if declared_part_count != expected_sequence - 1:
+        raise TelegramBackupError('Telegram manifest part count does not match its files')
     return {
         'format': MANIFEST_FORMAT,
         'backup_id': backup_id,
         'source_filename': manifest['source_filename'],
         'size_bytes': total_size,
         'sha256': manifest['sha256'],
-        'parts': parts,
+        'part_count': expected_sequence - 1,
+        'parts': files[0]['parts'],
+        'files': files,
     }
 
 
@@ -686,9 +951,62 @@ def read_backup_manifest_metadata(manifest_file_id: str) -> dict:
         return load_manifest(manifest_path)
 
 
-def download_manifest_backup(manifest_file_id: str, destination: str) -> None:
+def _download_manifest_file(client, file_entry: dict, destination: str, tempdir: str) -> None:
+    Path(destination).parent.mkdir(parents=True, exist_ok=True)
+    with open(destination, 'wb') as output:
+        for part in file_entry['parts']:
+            part_path = os.path.join(tempdir, f"part-{part['sequence']:08d}")
+            client.download_file(part['file_id'], part_path)
+            if (
+                os.path.getsize(part_path) != part['size_bytes']
+                or sha256_file(part_path) != part['sha256']
+            ):
+                raise TelegramBackupError(
+                    f"Telegram backup file part {part['sequence']} failed integrity check"
+                )
+            with open(part_path, 'rb') as source:
+                shutil.copyfileobj(source, output, length=1024 * 1024)
+    if (
+        os.path.getsize(destination) != file_entry['size_bytes']
+        or sha256_file(destination) != file_entry['sha256']
+    ):
+        raise TelegramBackupError(
+            f"Telegram backup file {file_entry['path']} failed integrity check"
+        )
+
+
+def _restore_manifest_media(client, files: list[dict], media_root: Path, tempdir: str) -> None:
+    media_root.mkdir(parents=True, exist_ok=True)
+    root = media_root.resolve()
+    for media_index, file_entry in enumerate(files):
+        if file_entry['kind'] != 'media':
+            continue
+        target = media_root.joinpath(*PurePosixPath(file_entry['path']).parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        resolved_target = target.resolve()
+        if not resolved_target.is_relative_to(root):
+            raise TelegramBackupError('Telegram manifest media path escapes MEDIA_ROOT')
+        staging_name = (
+            f"media-{file_entry['parts'][0]['sequence']:08d}"
+            if file_entry['parts']
+            else f'media-empty-{media_index:08d}'
+        )
+        staging_path = os.path.join(tempdir, staging_name)
+        _download_manifest_file(client, file_entry, staging_path, tempdir)
+        target_temp = target.with_name(f'.{target.name}.restore-tmp')
+        shutil.copy2(staging_path, target_temp)
+        os.replace(target_temp, target)
+
+
+def download_manifest_backup(
+    manifest_file_id: str,
+    destination: str,
+    *,
+    media_root: str | os.PathLike[str] | None = None,
+    token: str | None = None,
+) -> dict:
     manifest_file_id = _validate_manifest_file_id(manifest_file_id)
-    client = TelegramBotApi()
+    client = TelegramBotApi(token=token)
     os.makedirs(settings.TELEGRAM_BACKUP_SHARED_DIR, exist_ok=True)
     tempdir = tempfile.mkdtemp(prefix='restore-manifest-', dir=settings.TELEGRAM_BACKUP_SHARED_DIR)
     try:
@@ -696,23 +1014,32 @@ def download_manifest_backup(manifest_file_id: str, destination: str) -> None:
         client.download_file(manifest_file_id, manifest_path)
         manifest = load_manifest(manifest_path)
         Path(destination).parent.mkdir(parents=True, exist_ok=True)
-        with open(destination, 'wb') as output:
-            for part in manifest['parts']:
-                part_path = os.path.join(tempdir, f"part-{part['part_number']:04d}")
-                client.download_file(part['file_id'], part_path)
-                if (
-                    os.path.getsize(part_path) != part['size_bytes']
-                    or sha256_file(part_path) != part['sha256']
-                ):
-                    raise TelegramBackupError(
-                        f"Telegram manifest part {part['part_number']} failed integrity check"
-                    )
-                with open(part_path, 'rb') as source:
-                    shutil.copyfileobj(source, output, length=1024 * 1024)
-        if (
-            os.path.getsize(destination) != manifest['size_bytes']
-            or sha256_file(destination) != manifest['sha256']
-        ):
-            raise TelegramBackupError('Telegram manifest assembled backup failed integrity check')
+        if manifest['format'] == LEGACY_MANIFEST_FORMAT:
+            with open(destination, 'wb') as output:
+                for part in manifest['parts']:
+                    part_path = os.path.join(tempdir, f"part-{part['part_number']:04d}")
+                    client.download_file(part['file_id'], part_path)
+                    if (
+                        os.path.getsize(part_path) != part['size_bytes']
+                        or sha256_file(part_path) != part['sha256']
+                    ):
+                        raise TelegramBackupError(
+                            f"Telegram manifest part {part['part_number']} failed integrity check"
+                        )
+                    with open(part_path, 'rb') as source:
+                        shutil.copyfileobj(source, output, length=1024 * 1024)
+            if (
+                os.path.getsize(destination) != manifest['size_bytes']
+                or sha256_file(destination) != manifest['sha256']
+            ):
+                raise TelegramBackupError(
+                    'Telegram manifest assembled backup failed integrity check'
+                )
+            return manifest
+
+        _download_manifest_file(client, manifest['files'][0], destination, tempdir)
+        if media_root is not None:
+            _restore_manifest_media(client, manifest['files'], Path(media_root), tempdir)
+        return manifest
     finally:
         shutil.rmtree(tempdir, ignore_errors=True)

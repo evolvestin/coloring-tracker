@@ -66,9 +66,9 @@ Vite, Celery и бота. Reverse proxy и туннелирование не и�
 ## Конфигурация и проверка
 
 - Не коммитьте `.env`, `data/`, `node_modules/` и `dist/`.
-- `RuntimeSetting` создаётся пустой: миграции и фикстуры не заполняют таблицу.
-  Прикладные настройки добавляются вручную через Django admin; первичный Django
-  superuser создаётся командой `createsuperuser`.
+- Миграции не заполняют `RuntimeSetting`. При старте восстановление из команды
+  Telegram `/backup` запускается только если нет Django-пользователей и настроек.
+  Первичный superuser не создаётся из конфигурации.
 - Для Telegram-бекапа `TELEGRAM_BACKUP_ENABLED` и основной
   `TELEGRAM_BOT_TOKEN` задаются в Runtime settings, `TELEGRAM_API_ID` и
   `TELEGRAM_API_HASH` — в `.env`.

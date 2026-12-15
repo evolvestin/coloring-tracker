@@ -180,7 +180,7 @@ async def show_backup(message: Message):
             'Последняя резервная копия\n'
             f'Файл: <code>{html.escape(manifest["source_filename"])}</code>\n'
             f'Размер: {manifest["size_bytes"]:,} байт\n'
-            f'Частей: {len(manifest["parts"])}\n'
+            f'Файлов и частей: {manifest.get("part_count", len(manifest.get("parts", [])))}\n'
             f'SHA-256: <code>{manifest["sha256"]}</code>\n'
             f'file_id: <code>{html.escape(file_id)}</code>',
             parse_mode='HTML',

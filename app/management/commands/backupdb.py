@@ -5,7 +5,7 @@ import tempfile
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from app.telegram_backup import TelegramBackupError, create_backup_archive, upload_backup
+from app.telegram_backup import TelegramBackupError, upload_backup
 from app.runtime_settings import get_runtime_setting
 
 
@@ -25,17 +25,6 @@ class Command(BaseCommand):
         os.makedirs(settings.TELEGRAM_BACKUP_SHARED_DIR, exist_ok=True)
         fd, db_dump_path = tempfile.mkstemp(suffix='.dump')
         os.close(fd)
-        fd, archive_path = tempfile.mkstemp(
-            suffix='.zip',
-            dir=(
-                settings.TELEGRAM_BACKUP_SHARED_DIR
-                if settings.TELEGRAM_BACKUP_LOCAL_FILE_MODE
-                else None
-            ),
-        )
-        os.close(fd)
-        if settings.TELEGRAM_BACKUP_LOCAL_FILE_MODE:
-            os.chmod(archive_path, 0o644)
         try:
             database = settings.DATABASES['default']
             dump_environment = {
@@ -63,10 +52,10 @@ class Command(BaseCommand):
             if result.returncode:
                 raise CommandError('pg_dump failed: ' + result.stderr[-500:])
             try:
-                create_backup_archive(db_dump_path, settings.MEDIA_ROOT, archive_path)
                 backup = upload_backup(
-                    archive_path,
-                    source_filename='coloring-tracker.backup.zip',
+                    db_dump_path,
+                    source_filename='coloring-tracker.backup',
+                    media_root=settings.MEDIA_ROOT,
                 )
             except TelegramBackupError as error:
                 raise CommandError(f'Telegram backup failed: {error}') from error
@@ -78,6 +67,5 @@ class Command(BaseCommand):
                 )
             )
         finally:
-            for path in (db_dump_path, archive_path):
-                if os.path.exists(path):
-                    os.unlink(path)
+            if os.path.exists(db_dump_path):
+                os.unlink(db_dump_path)

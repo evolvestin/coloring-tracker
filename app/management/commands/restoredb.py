@@ -2,14 +2,15 @@ import os
 import shutil
 import subprocess
 import tempfile
-import zipfile
 from urllib.parse import urlparse
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
 
-from app.models import TelegramBackup
+from app.models import RuntimeSetting, TelegramBackup
 from app.telegram_backup import (
     TelegramBackupError,
     TelegramBotApi,
@@ -27,6 +28,11 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument('--confirm', action='store_true')
         parser.add_argument(
+            '--if-empty',
+            action='store_true',
+            help='Restore from the bot /backup command only when users and settings are absent',
+        )
+        parser.add_argument(
             '--manifest-file-id',
             help='Telegram file_id of the JSON manifest; DB metadata is not required',
         )
@@ -37,37 +43,80 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        if not options['confirm']:
+        automatic = options['if_empty']
+        if automatic and (options['manifest_file_id'] or options['reference']):
+            raise CommandError('--if-empty cannot be combined with an explicit backup reference')
+        if automatic and not self._database_is_empty():
+            self.stdout.write('Automatic restore skipped: database already has users or settings.')
+            return
+        if not automatic and not options['confirm']:
             raise CommandError('Refusing restore: pass --confirm')
-        if not get_runtime_setting('TELEGRAM_BACKUP_ENABLED', False):
+        if not automatic and not get_runtime_setting('TELEGRAM_BACKUP_ENABLED', False):
             raise CommandError('Telegram backup is disabled')
+
+        bootstrap_token = os.getenv('TELEGRAM_BOT_TOKEN', '').strip() if automatic else None
+        if automatic and not bootstrap_token:
+            raise CommandError('TELEGRAM_BOT_TOKEN is required to restore an empty database')
         manifest_file_id = options['manifest_file_id']
         reference = options['reference']
         if manifest_file_id and reference:
             raise CommandError('Use either --manifest-file-id or a message reference, not both')
         if reference and not self._is_message_reference(reference):
             manifest_file_id = reference.strip()
+        if automatic:
+            try:
+                manifest_file_id = TelegramBotApi(token=bootstrap_token).get_backup_command_file_id(
+                    TELEGRAM_BACKUP_ADMIN_IDS[0]
+                )
+            except TelegramBackupError as error:
+                raise CommandError(f'Could not read the Telegram /backup command: {error}') from error
+
         fd, path = tempfile.mkstemp(suffix='.dump')
         os.close(fd)
         extract_dir = tempfile.mkdtemp(prefix='restore-archive-')
         try:
+            restore_media = settings.ENVIRONMENT == 'PROD'
+            media_root = settings.MEDIA_ROOT if restore_media else None
+            extracted_media_dir = None
             try:
                 if manifest_file_id:
-                    download_manifest_backup(manifest_file_id, path)
+                    manifest = download_manifest_backup(
+                        manifest_file_id,
+                        path,
+                        media_root=media_root,
+                        token=bootstrap_token,
+                    )
+                    if manifest['format'] != 'assethub-telegram-backup-v3':
+                        db_restore_path, extracted_media_dir = extract_backup_archive(
+                            path, extract_dir, include_media=restore_media
+                        )
+                    else:
+                        db_restore_path = path
                 else:
                     backup = self._select_backup(reference)
-                    if isinstance(backup, str):
-                        download_manifest_backup(backup, path)
+                    if isinstance(backup, str) or backup.manifest_file_id:
+                        file_id = backup if isinstance(backup, str) else backup.manifest_file_id
+                        manifest = download_manifest_backup(
+                            file_id, path, media_root=media_root
+                        )
+                        if manifest['format'] != 'assethub-telegram-backup-v3':
+                            db_restore_path, extracted_media_dir = extract_backup_archive(
+                                path, extract_dir, include_media=restore_media
+                            )
+                        else:
+                            db_restore_path = path
                     else:
                         download_backup(backup, path)
+                        db_restore_path, extracted_media_dir = extract_backup_archive(
+                            path, extract_dir, include_media=restore_media
+                        )
             except TelegramBackupError as error:
                 raise CommandError(f'Telegram restore download failed: {error}') from error
 
+            if extracted_media_dir is not None:
+                self._restore_media(extracted_media_dir)
+
             database = settings.DATABASES['default']
-            db_restore_path = path
-            extracted_media_dir = None
-            if zipfile.is_zipfile(path):
-                db_restore_path, extracted_media_dir = extract_backup_archive(path, extract_dir)
             restore_environment = {
                 **os.environ,
                 'PGPASSWORD': database.get('PASSWORD', ''),
@@ -81,6 +130,7 @@ class Command(BaseCommand):
                         'pg_restore',
                         '--clean',
                         '--if-exists',
+                        '--single-transaction',
                         '--no-owner',
                         '--dbname',
                         database['NAME'],
@@ -96,13 +146,16 @@ class Command(BaseCommand):
                 ) from error
             if result.returncode:
                 raise CommandError('pg_restore failed: ' + result.stderr[-500:])
-            if extracted_media_dir is not None:
-                self._restore_media(extracted_media_dir)
+            call_command('migrate', interactive=False, verbosity=0)
             self.stdout.write(self.style.SUCCESS('Restore complete'))
         finally:
             if os.path.exists(path):
                 os.unlink(path)
             shutil.rmtree(extract_dir, ignore_errors=True)
+
+    @staticmethod
+    def _database_is_empty():
+        return not get_user_model().objects.exists() and not RuntimeSetting.objects.exists()
 
     @staticmethod
     def _restore_media(source_dir):

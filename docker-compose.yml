@@ -40,12 +40,14 @@ services:
       - ./coloring_tracker:/app/coloring_tracker
       - ./templates:/app/templates
       - ./manage.py:/app/manage.py
-    command: sh -c "python manage.py migrate --noinput && python manage.py collectstatic --noinput && python manage.py createsuperuserifneeded"
+    command: sh -c "python manage.py migrate --noinput && python manage.py restoredb --if-empty && python manage.py collectstatic --noinput"
     depends_on:
       init:
         condition: service_completed_successfully
       db:
         condition: service_healthy
+      telegram-bot-api:
+        condition: service_started
 
   frontend:
     build:

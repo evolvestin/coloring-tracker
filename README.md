@@ -5,14 +5,17 @@ Vue отвечает за WebApp-интерфейс.
 
 ## Локальная разработка в контейнерах
 
-1. Скопируйте `.env.example` в `.env` и задайте инфраструктурные параметры.
+1. Скопируйте `.env.example` в `.env` и задайте инфраструктурные параметры и
+   `TELEGRAM_BOT_TOKEN` и `TELEGRAM_API_ID`/`TELEGRAM_API_HASH` для восстановления
+   совершенно пустой базы через `/backup`.
 2. Укажите `ENVIRONMENT=DEV` в `.env` и запустите сервисы профилем окружения:
    `docker compose --profile DEV up --build`. На production задайте
    `ENVIRONMENT=PROD`; обычный `docker compose up -d` запускает основные
    сервисы без Vite frontend.
-3. Создайте первого администратора командой
-   `docker compose exec web python manage.py createsuperuser`, затем добавьте
-   необходимые строки Runtime settings вручную в Django admin.
+3. При пустой базе Compose автоматически загрузит резервную копию из file_id,
+   записанного в описании команды `/backup`. В DEV загрузится только база; в
+   PROD — база и изображения. Для существующей базы автоматическое восстановление
+   пропускается.
 
 Для просмотра интерфейса в браузере откройте `http://localhost:8023/<telegram_id>/`.
 Это локальный iframe-предпросмотр с сохранёнными размерами WebApp и без
@@ -35,16 +38,18 @@ docker compose run --rm web python manage.py telegram_backup_healthcheck
 docker compose run --rm worker python manage.py backupdb
 ```
 
-Каждый бекап публикуется как части ZIP-архива с PostgreSQL custom dump (`db.dump`)
-и файлами `data/media`, а также JSON manifest.
+Каждый бекап публикуется отдельными файлами: сначала части PostgreSQL custom dump,
+затем отдельные файлы `data/media`. JSON manifest хранит тип, путь, порядок,
+размер, SHA-256 и Telegram `file_id` для каждого файла и части. Старые ZIP-бекапы
+тоже поддерживаются при восстановлении.
 Для восстановления нужен `file_id` manifest и явное подтверждение:
 
 ```bash
 docker compose run --rm web python manage.py restoredb <manifest-file-id> --confirm
 ```
 
-Manifest можно восстановить даже без локальных записей индекса; восстановление возвращает
-и базу, и медиафайлы. Старые команды
+Manifest можно восстановить даже без локальных записей индекса. Ручное восстановление
+тоже учитывает `ENVIRONMENT`: DEV получает только базу, PROD — базу и медиафайлы. Старые команды
 `backup_tracker_database` и `restore_tracker_backup` сохранены как алиасы.
 
 После восстановления базы или медиа на продакшене пересоберите все маленькие
@@ -60,7 +65,7 @@ python manage.py rebuild_cover_previews
 Для поддержки проекта через Telegram Stars включите `TELEGRAM_STARS_ENABLED=true`.
 Быстрые варианты суммы хранятся в константе `DONATION_PRESETS`, а пользователь
 может указать любую целую сумму. В локальной разработке при
-`ENVIRONMENT=DEV` или `VITE_DEV_MODE=true` экран автоматически использует
+`ENVIRONMENT=DEV` экран автоматически использует
 безопасный тестовый сценарий: Stars не списываются, а оплату можно подтвердить
 кнопкой «Проверить без списания».
 Порты Django и Vite доступны только с `localhost`; reverse proxy,
