@@ -1,0 +1,13 @@
+<div class="runtime-setting-value-wrap" data-secret="{{ setting.is_secret|yesno:'true,false' }}"{% if setting.is_secret %} data-reveal-url="{{ setting.reveal_url }}"{% endif %}>
+    {% if setting.has_value %}
+        {% if setting.is_secret %}
+        <code class="runtime-setting-value runtime-secret-value" aria-live="polite">••••••••</code>
+        <button class="button runtime-reveal-button" type="button" aria-pressed="false" aria-label="Показать секрет {{ setting_key }}">Показать</button>
+        {% else %}
+        <code class="runtime-setting-value">{{ setting.value }}</code>
+        {% endif %}
+        <button class="button runtime-copy-button" type="button" aria-label="Скопировать {{ setting_key }}">Копировать</button>
+    {% else %}
+        <span class="quiet">—</span>
+    {% endif %}
+</div>

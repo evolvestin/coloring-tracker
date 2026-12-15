@@ -1,0 +1,50 @@
+.runtime-settings-table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+.runtime-settings-table th:first-child {
+    width: 25%;
+}
+
+.runtime-settings-table td,
+.runtime-settings-table th {
+    vertical-align: top;
+    overflow-wrap: anywhere;
+}
+
+.runtime-setting-key {
+    font-weight: 600;
+}
+
+.runtime-setting-description,
+.runtime-setting-type {
+    margin-top: 0.25rem;
+}
+
+.runtime-setting-type {
+    font-size: 0.85em;
+}
+
+.runtime-setting-value-wrap {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.runtime-setting-value {
+    max-width: 100%;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.runtime-setting-value-wrap button {
+    white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+    .runtime-settings-table th:first-child {
+        width: 30%;
+    }
+}

@@ -4,6 +4,7 @@ from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
 from django.db.models import Case, Count, IntegerField, Prefetch, Value, When
+from django.http import JsonResponse
 from django.forms.utils import flatatt
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
@@ -24,6 +25,7 @@ from app.models import (
     MarkerSet,
     ReferencePagePalette,
     RandomizerRun,
+    RuntimeSetting,
     StarDonation,
     TelegramBackup,
     TelegramBackupPart,
@@ -617,6 +619,134 @@ class LogEntryAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+class RuntimeSettingVisibilityFilter(admin.SimpleListFilter):
+    title = 'видимость значения'
+    parameter_name = 'is_secret'
+
+    def lookups(self, request, model_admin):
+        return (('1', 'Секретные'), ('0', 'Обычные'))
+
+    def queryset(self, request, queryset):
+        if self.value() == '1':
+            return queryset.filter(is_secret=True)
+        if self.value() == '0':
+            return queryset.filter(is_secret=False)
+        return queryset
+
+
+@admin.register(RuntimeSetting)
+class RuntimeSettingAdmin(admin.ModelAdmin):
+    change_list_template = 'admin/runtime_setting_change_list.html'
+    list_display = ('key', 'value_type', 'is_secret', 'updated_at')
+    list_filter = ('value_type', RuntimeSettingVisibilityFilter)
+    search_fields = ('key', 'description')
+    ordering = ('key',)
+    list_per_page = 200
+    readonly_fields = ('updated_at',)
+    fieldsets = (
+        (
+            'Настройка',
+            {
+                'fields': (
+                    'key',
+                    'production_value',
+                    'development_value',
+                    'value_type',
+                    'is_secret',
+                )
+            },
+        ),
+        ('Описание', {'fields': ('description', 'updated_at')}),
+    )
+
+    def get_urls(self):
+        custom_urls = [
+            path(
+                'reveal/<int:object_id>/',
+                self.admin_site.admin_view(self.reveal_value),
+                name='app_runtimesetting_reveal',
+            )
+        ]
+        return custom_urls + super().get_urls()
+
+    def changelist_view(self, request, extra_context=None):
+        response = super().changelist_view(request, extra_context=extra_context)
+        context = getattr(response, 'context_data', None)
+        if context is None:
+            return response
+
+        changelist = context.get('cl')
+        groups = []
+        if changelist is not None:
+            for setting in changelist.queryset.order_by('key'):
+                production_value = setting.value_for_environment('PROD')
+                development_value = setting.value_for_environment('DEV')
+                groups.append(
+                    {
+                        'key': setting.key,
+                        'description': setting.description,
+                        'value_type': setting.get_value_type_display(),
+                        'is_secret': setting.is_secret,
+                        'edit_url': reverse(
+                            'admin:app_runtimesetting_change', args=(setting.pk,)
+                        ),
+                        'values_match': production_value == development_value,
+                        'production': {
+                            'value': '' if setting.is_secret else production_value,
+                            'is_secret': setting.is_secret,
+                            'has_value': bool(production_value),
+                            'reveal_url': reverse(
+                                'admin:app_runtimesetting_reveal', args=(setting.pk,)
+                            )
+                            + '?environment=PROD',
+                        },
+                        'development': {
+                            'value': '' if setting.is_secret else development_value,
+                            'is_secret': setting.is_secret,
+                            'has_value': bool(development_value),
+                            'reveal_url': reverse(
+                                'admin:app_runtimesetting_reveal', args=(setting.pk,)
+                            )
+                            + '?environment=DEV',
+                        },
+                    }
+                )
+
+        context['runtime_setting_groups'] = groups
+        return response
+
+    def reveal_value(self, request, object_id):
+        if request.method != 'GET':
+            return JsonResponse({'error': 'Method not allowed'}, status=405)
+        if not request.user.is_superuser:
+            return JsonResponse({'error': 'Permission denied'}, status=403)
+
+        setting = get_object_or_404(RuntimeSetting, pk=object_id)
+        if not setting.is_secret:
+            return JsonResponse({'error': 'This setting is not secret'}, status=400)
+        environment = request.GET.get('environment', 'PROD')
+        if environment not in {'DEV', 'PROD'}:
+            return JsonResponse({'error': 'Invalid environment'}, status=400)
+        response = JsonResponse({'value': setting.value_for_environment(environment)})
+        response['Cache-Control'] = 'private, no-store'
+        return response
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return request.user.is_superuser
+
+    def has_change_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser
 
 
 @admin.register(TrackerUser)

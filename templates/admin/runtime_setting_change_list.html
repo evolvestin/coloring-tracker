@@ -1,0 +1,45 @@
+{% extends "admin/change_list.html" %}
+{% load static %}
+
+{% block content_title %}<h1>Настройки приложения</h1>{% endblock %}
+
+{% block result_list %}
+<div class="results runtime-settings-results">
+    <table id="result_list" class="runtime-settings-table">
+        <thead>
+            <tr>
+                <th scope="col">Параметр</th>
+                <th scope="col">Production</th>
+                <th scope="col">Локально</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for group in runtime_setting_groups %}
+            <tr class="{% cycle 'row1' 'row2' %}">
+                <th scope="row">
+                    <a class="runtime-setting-key" href="{{ group.edit_url }}">{{ group.key }}</a>
+                    {% if group.description %}<div class="quiet runtime-setting-description">{{ group.description }}</div>{% endif %}
+                    <div class="quiet runtime-setting-type">{{ group.value_type }}{% if group.is_secret %} · секрет{% endif %}</div>
+                </th>
+                {% if group.values_match %}
+                <td class="runtime-setting-value-cell" colspan="2">{% include "admin/includes/runtime_setting_value.html" with setting=group.production setting_key=group.key %}</td>
+                {% else %}
+                <td class="runtime-setting-value-cell">{% include "admin/includes/runtime_setting_value.html" with setting=group.production setting_key=group.key %}</td>
+                <td class="runtime-setting-value-cell">{% include "admin/includes/runtime_setting_value.html" with setting=group.development setting_key=group.key %}</td>
+                {% endif %}
+            </tr>
+            {% empty %}
+            <tr><td colspan="3">Настройки не найдены.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}
+
+{% block pagination %}{% endblock %}
+
+{% block extrahead %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'app/admin/runtime-settings.css' %}">
+<script src="{% static 'app/admin/runtime-settings.js' %}" defer></script>
+{% endblock extrahead %}

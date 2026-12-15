@@ -642,3 +642,41 @@ class TelegramBackupPart(models.Model):
 
     def __str__(self):
         return f'{self.backup_id} · часть {self.part_number}'
+
+
+class RuntimeSetting(models.Model):
+    class ValueType(models.TextChoices):
+        STRING = 'string', 'Текст'
+        INTEGER = 'integer', 'Целое число'
+        BOOLEAN = 'boolean', 'Да/нет'
+
+    key = models.CharField('Ключ', max_length=100, unique=True)
+    production_value = models.TextField('Production', blank=True, default='')
+    development_value = models.TextField('Локальное значение', blank=True, default='')
+    value_type = models.CharField(
+        'Тип', max_length=16, choices=ValueType.choices, default=ValueType.STRING
+    )
+    is_secret = models.BooleanField('Секрет', default=False)
+    description = models.CharField('Описание', max_length=255, blank=True)
+    updated_at = models.DateTimeField('Изменено', auto_now=True)
+
+    class Meta:
+        ordering = ('key',)
+        verbose_name = 'Настройка приложения'
+        verbose_name_plural = 'Настройки приложения'
+
+    def __str__(self):
+        return self.key
+
+    def value_for_environment(self, environment):
+        if environment == 'DEV' and self.development_value != '':
+            return self.development_value
+        return self.production_value
+
+    def typed_value(self, environment):
+        value = self.value_for_environment(environment)
+        if self.value_type == self.ValueType.INTEGER:
+            return int(value)
+        if self.value_type == self.ValueType.BOOLEAN:
+            return value.strip().lower() in {'1', 'true', 'yes', 'on'}
+        return value
