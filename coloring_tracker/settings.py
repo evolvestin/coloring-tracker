@@ -26,6 +26,10 @@ DATABASES = {
         'PORT': os.getenv('POSTGRES_PORT', '5432'),
     }
 }
+DATABASES['bootstrap'] = {
+    **DATABASES['default'],
+    'NAME': 'postgres',
+}
 
 
 def _load_django_secret_key():
@@ -64,7 +68,12 @@ def _load_django_secret_key():
     is_setup_command = (
         Path(sys.argv[0]).name == 'manage.py'
         and len(sys.argv) > 1
-        and sys.argv[1] in {'migrate', 'restoredb'}
+        and sys.argv[1] in {
+            'migrate',
+            'restoredb',
+            'import_telegram_api_credentials_from_env',
+            'export_telegram_api_credentials',
+        }
     )
     if is_setup_command:
         return secrets.token_urlsafe(64)

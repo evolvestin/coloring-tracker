@@ -645,6 +645,17 @@ class RuntimeSettingAdmin(admin.ModelAdmin):
     ordering = ('key',)
     list_per_page = 200
     readonly_fields = ('updated_at',)
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        from app.telegram_api_credentials import (
+            TELEGRAM_API_SETTING_KEYS,
+            sync_runtime_telegram_api_credentials_to_postgres_role,
+        )
+
+        if obj.key in TELEGRAM_API_SETTING_KEYS:
+            sync_runtime_telegram_api_credentials_to_postgres_role()
+
     fieldsets = (
         (
             'Настройка',

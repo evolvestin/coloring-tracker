@@ -6,8 +6,8 @@ Vue отвечает за WebApp-интерфейс.
 ## Локальная разработка в контейнерах
 
 1. Скопируйте `.env.example` в `.env` и задайте инфраструктурные параметры,
-   `TELEGRAM_BOT_TOKEN` для восстановления совершенно пустой базы через `/backup`
-   и `TELEGRAM_API_ID`/`TELEGRAM_API_HASH` для больших backup-файлов.
+   `TELEGRAM_BOT_TOKEN` для восстановления совершенно пустой базы через `/backup`.
+   Секретные `TELEGRAM_API_ID`/`TELEGRAM_API_HASH` задаются в Runtime settings.
 2. Укажите `ENVIRONMENT=DEV` в `.env` и запустите сервисы профилем окружения:
    `docker compose --profile DEV up --build`. На production задайте
    `ENVIRONMENT=PROD`; обычный `docker compose up -d` запускает основные
@@ -31,8 +31,9 @@ Compose запускает PostgreSQL, Redis, Django, Vite, Celery и Telegram-�
 ID канала задаётся только в `coloring_tracker/backup_constants.py`.
 В Runtime settings включите `TELEGRAM_BACKUP_ENABLED` и задайте
 `TELEGRAM_BOT_TOKEN`; копия токена в `.env` используется только для bootstrap
-восстановления пустой базы. Там же укажите `TELEGRAM_API_ID` и
-`TELEGRAM_API_HASH` для работы с большими файлами.
+восстановления пустой базы. `TELEGRAM_API_ID` и `TELEGRAM_API_HASH` хранятся как
+секретные Runtime settings; bootstrap-копия находится в настройках роли
+PostgreSQL, чтобы Bot API запускался до восстановления app-базы.
 Затем проверьте доступ:
 
 ```bash
