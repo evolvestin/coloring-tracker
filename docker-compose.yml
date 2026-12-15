@@ -55,12 +55,12 @@ services:
     restart: unless-stopped
     env_file: .env
     command: >-
-      sh -c 'case "$$(echo "$$VITE_DEV_MODE" | tr "[:upper:]" "[:lower:]")" in true|1|yes) npm ci && exec npm run dev -- --host 0.0.0.0 ;; *) exec sleep infinity ;; esac'
+      sh -c 'case "$$ENVIRONMENT" in DEV) npm ci && exec npm run dev -- --host 0.0.0.0 ;; *) exec sleep infinity ;; esac'
     volumes:
       - .:/app
       - frontend_node_modules:/app/frontend_webapp/node_modules
     ports:
-      - "${VITE_DEV_SERVER_PORT:-5173}:5173"
+      - "5173:5173"
     environment:
       NODE_ENV: development
     profiles:
@@ -82,8 +82,8 @@ services:
       - ./templates:/app/templates
       - ./manage.py:/app/manage.py
     command: >-
-      sh -c 'case "$$(echo "$$VITE_DEV_MODE" | tr "[:upper:]" "[:lower:]")" in
-      true|1|yes) exec gunicorn coloring_tracker.wsgi:application
+      sh -c 'case "$$ENVIRONMENT" in
+      DEV) exec gunicorn coloring_tracker.wsgi:application
       --bind 0.0.0.0:$${WEB_PORT:-8022} --worker-class sync --workers 4
       --timeout 60 --max-requests 1500 --max-requests-jitter 150 --reload ;;
       *) exec gunicorn coloring_tracker.wsgi:application

@@ -103,12 +103,6 @@ CELERY_BEAT_SCHEDULE = {
     },
 }
 
-TELEGRAM_BACKUP_ENABLED = os.getenv('TELEGRAM_BACKUP_ENABLED', '0').lower() in (
-    '1',
-    'true',
-    'yes',
-)
-TELEGRAM_BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN', '').strip()
 TELEGRAM_BACKUP_CHAT_ID = backup_constants.TELEGRAM_BACKUP_CHAT_ID
 TELEGRAM_BACKUP_API_BASE_URL = backup_constants.TELEGRAM_BACKUP_API_BASE_URL
 TELEGRAM_BACKUP_LOCAL_FILE_MODE = backup_constants.TELEGRAM_BACKUP_LOCAL_FILE_MODE
@@ -129,9 +123,9 @@ MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'data' / 'media'
 DJANGO_VITE = {
     'default': {
-        'dev_mode': os.getenv('VITE_DEV_MODE', 'False').lower() in ('true', '1', 'yes'),
+        'dev_mode': DEBUG,
         'manifest_path': str(BASE_DIR / 'frontend_webapp' / 'dist' / 'manifest.json'),
-        'dev_server_host': os.getenv('VITE_DEV_SERVER_HOST', 'localhost'),
-        'dev_server_port': int(os.getenv('VITE_DEV_SERVER_PORT', '5173')),
+        'dev_server_host': 'localhost',
+        'dev_server_port': 5173,
     }
 }

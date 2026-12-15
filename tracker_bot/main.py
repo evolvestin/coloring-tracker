@@ -23,6 +23,7 @@ django.setup()
 from django.utils import timezone  # noqa: E402
 
 from app.models import ColoringSuggestion, TelegramBackup  # noqa: E402
+from app.runtime_settings import get_runtime_setting  # noqa: E402
 from app.telegram_backup import (  # noqa: E402
     TelegramBackupError,
     TelegramBotApi,
@@ -33,19 +34,13 @@ from app.views import record_successful_donation, validate_donation_pre_checkout
 
 
 def configured_moderation_chat_id():
-    value = os.getenv('TELEGRAM_SUGGESTIONS_CHAT_ID', '').strip()
-    try:
-        return int(value) if value else None
-    except ValueError:
-        logging.getLogger(__name__).error(
-            'TELEGRAM_SUGGESTIONS_CHAT_ID must be a numeric Telegram chat id.'
-        )
-        return None
+    return get_runtime_setting('TELEGRAM_SUGGESTIONS_CHAT_ID', None)
 
 
 class ModerationReplyFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
-        return bool(message.reply_to_message and message.chat.id == configured_moderation_chat_id())
+        chat_id = await sync_to_async(configured_moderation_chat_id)()
+        return bool(message.reply_to_message and message.chat.id == chat_id)
 
 
 @sync_to_async
@@ -72,7 +67,7 @@ def mark_reply_error(suggestion_id, error):
 
 
 async def copy_moderator_reply(message: Message):
-    moderation_chat_id = configured_moderation_chat_id()
+    moderation_chat_id = await sync_to_async(configured_moderation_chat_id)()
     reply_to = message.reply_to_message
     if not moderation_chat_id or not reply_to or message.chat.id != moderation_chat_id:
         return
@@ -123,7 +118,7 @@ async def successful_payment(message: Message):
 
 
 async def start(message: Message):
-    app_url = os.getenv('TELEGRAM_WEBAPP_URL', '').rstrip('/')
+    app_url = (await sync_to_async(get_runtime_setting)('TELEGRAM_WEBAPP_URL')).rstrip('/')
     if not app_url:
         await message.answer('Укажите TELEGRAM_WEBAPP_URL в .env, чтобы открыть трекер.')
         return
@@ -193,7 +188,7 @@ async def show_backup(message: Message):
 
 
 async def main():
-    token = os.getenv('TELEGRAM_BOT_TOKEN')
+    token = await sync_to_async(get_runtime_setting)('TELEGRAM_BOT_TOKEN')
     if not token:
         raise RuntimeError('TELEGRAM_BOT_TOKEN is required for the bot service.')
     dispatcher = Dispatcher()

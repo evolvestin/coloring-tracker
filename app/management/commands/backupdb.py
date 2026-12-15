@@ -6,6 +6,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from app.telegram_backup import TelegramBackupError, create_backup_archive, upload_backup
+from app.runtime_settings import get_runtime_setting
 
 
 class Command(BaseCommand):
@@ -14,9 +15,9 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if settings.DEBUG:
             raise CommandError('Backup is disabled while DEBUG is enabled')
-        if not settings.TELEGRAM_BACKUP_ENABLED:
+        if not get_runtime_setting('TELEGRAM_BACKUP_ENABLED', False):
             raise CommandError('Telegram backup is disabled')
-        if not settings.TELEGRAM_BOT_TOKEN:
+        if not get_runtime_setting('TELEGRAM_BOT_TOKEN'):
             raise CommandError('TELEGRAM_BOT_TOKEN is not configured')
         if not settings.TELEGRAM_BACKUP_CHAT_ID:
             raise CommandError('Telegram backup channel ID is not configured')

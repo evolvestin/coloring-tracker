@@ -2,7 +2,6 @@ import hashlib
 import hmac
 import json
 import math
-import os
 import random
 import re
 from calendar import monthrange
@@ -50,6 +49,7 @@ from app.models import (
     TrackerUser,
     UserBook,
 )
+from app.runtime_settings import get_runtime_setting
 from app.tasks import send_donation_notification, send_suggestion_notification
 
 REPORT_LAUNCH_DATE = date(2026, 8, 1)
@@ -94,13 +94,12 @@ DONATION_MAX_STARS = 10_000
 def stars_test_mode_enabled():
     return (
         settings.DEBUG
-        or os.getenv('VITE_DEV_MODE', 'False').lower() == 'true'
-        or os.getenv('TELEGRAM_STARS_TEST_MODE', 'false').lower() == 'true'
+        or get_runtime_setting('TELEGRAM_STARS_TEST_MODE', False)
     )
 
 
 def stars_enabled():
-    return os.getenv('TELEGRAM_STARS_ENABLED', 'false').lower() == 'true'
+    return get_runtime_setting('TELEGRAM_STARS_ENABLED', False)
 
 
 def donation_amounts():
@@ -108,7 +107,7 @@ def donation_amounts():
 
 
 def telegram_bot_api(method, data):
-    token = os.getenv('TELEGRAM_BOT_TOKEN', '').strip()
+    token = get_runtime_setting('TELEGRAM_BOT_TOKEN').strip()
     if not token:
         raise RuntimeError('TELEGRAM_BOT_TOKEN не настроен.')
     encoded_data = {
@@ -229,7 +228,7 @@ def _resolve_tracker_identity(request):
     if preview_telegram_id:
         return TrackerUser.objects.filter(telegram_id=preview_telegram_id).first()
 
-    dev_mode = settings.DEBUG or os.getenv('VITE_DEV_MODE', 'False').lower() == 'true'
+    dev_mode = settings.DEBUG
     dev_preview_id = request.headers.get('X-Dev-Preview-Telegram-ID') or request.GET.get('dev_telegram_id')
     if dev_mode and request.headers.get('X-Dev-Mode') == 'true' and dev_preview_id:
         try:
@@ -287,7 +286,7 @@ def tracker_event(request):
 
 def telegram_webapp_user(init_data):
     """Validate Telegram WebApp init data before trusting its user id."""
-    token = os.getenv('TELEGRAM_BOT_TOKEN')
+    token = get_runtime_setting('TELEGRAM_BOT_TOKEN')
     fields = dict(parse_qsl(init_data, keep_blank_values=True))
     received_hash = fields.pop('hash', '')
     if not token or not received_hash:

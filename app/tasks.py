@@ -1,7 +1,6 @@
 import asyncio
 import html
 import logging
-import os
 from io import StringIO
 from urllib.parse import urlsplit
 
@@ -14,6 +13,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from app.models import ColoringSuggestion, StarDonation
+from app.runtime_settings import get_runtime_setting
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,7 @@ def backup_tracker_database():
 
 
 def admin_suggestion_url(suggestion_id):
-    webapp_url = os.getenv('TELEGRAM_WEBAPP_URL', '').rstrip('/')
+    webapp_url = get_runtime_setting('TELEGRAM_WEBAPP_URL').rstrip('/')
     parsed = urlsplit(webapp_url)
     base = f'{parsed.scheme}://{parsed.netloc}' if parsed.scheme and parsed.netloc else webapp_url
     if not base:
@@ -72,7 +72,7 @@ def suggestion_notification_text(suggestion):
 
 
 async def _send_telegram_message(text, chat_id):
-    token = os.getenv('TELEGRAM_BOT_TOKEN')
+    token = get_runtime_setting('TELEGRAM_BOT_TOKEN')
     if not token or not chat_id:
         raise RuntimeError('TELEGRAM_BOT_TOKEN и TELEGRAM_SUGGESTIONS_CHAT_ID обязательны.')
     async with Bot(token, default=DefaultBotProperties(parse_mode=ParseMode.HTML)) as bot:
@@ -85,7 +85,8 @@ def send_suggestion_notification(suggestion_id):
     try:
         sent_message = asyncio.run(
             _send_telegram_message(
-                suggestion_notification_text(suggestion), os.getenv('TELEGRAM_SUGGESTIONS_CHAT_ID')
+                suggestion_notification_text(suggestion),
+                get_runtime_setting('TELEGRAM_SUGGESTIONS_CHAT_ID'),
             )
         )
     except Exception as exc:
@@ -140,7 +141,7 @@ def send_donation_notification(donation_id):
         sent_message = asyncio.run(
             _send_telegram_message(
                 donation_notification_text(donation),
-                os.getenv('TELEGRAM_SUGGESTIONS_CHAT_ID'),
+                get_runtime_setting('TELEGRAM_SUGGESTIONS_CHAT_ID'),
             )
         )
     except Exception as exc:

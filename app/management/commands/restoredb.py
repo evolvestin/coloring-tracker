@@ -17,6 +17,7 @@ from app.telegram_backup import (
     download_manifest_backup,
     extract_backup_archive,
 )
+from app.runtime_settings import get_runtime_setting
 from coloring_tracker.backup_constants import TELEGRAM_BACKUP_ADMIN_IDS
 
 
@@ -38,7 +39,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if not options['confirm']:
             raise CommandError('Refusing restore: pass --confirm')
-        if not settings.TELEGRAM_BACKUP_ENABLED:
+        if not get_runtime_setting('TELEGRAM_BACKUP_ENABLED', False):
             raise CommandError('Telegram backup is disabled')
         manifest_file_id = options['manifest_file_id']
         reference = options['reference']
