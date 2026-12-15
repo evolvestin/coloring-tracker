@@ -5,12 +5,14 @@ Vue отвечает за WebApp-интерфейс.
 
 ## Локальная разработка в контейнерах
 
-1. Скопируйте `.env.example` в `.env`. Для открытия приложения в Telegram
-   задайте `TELEGRAM_WEBAPP_URL` — URL опубликованного WebApp.
+1. Скопируйте `.env.example` в `.env` и задайте инфраструктурные параметры.
 2. Укажите `ENVIRONMENT=DEV` в `.env` и запустите сервисы профилем окружения:
    `docker compose --profile DEV up --build`. На production задайте
    `ENVIRONMENT=PROD`; обычный `docker compose up -d` запускает основные
    сервисы без Vite frontend.
+3. Создайте первого администратора командой
+   `docker compose exec web python manage.py createsuperuser`, затем добавьте
+   необходимые строки Runtime settings вручную в Django admin.
 
 Для просмотра интерфейса в браузере откройте `http://localhost:8023/<telegram_id>/`.
 Это локальный iframe-предпросмотр с сохранёнными размерами WebApp и без
@@ -24,9 +26,9 @@ Compose запускает PostgreSQL, Redis, Django, Vite, Celery и Telegram-�
 отключена по умолчанию, пока канал не создан. После создания канала добавьте
 бота администратором с правами отправки, удаления и редактирования документов.
 ID канала задаётся только в `coloring_tracker/backup_constants.py`.
-Заполните в `.env` `TELEGRAM_BACKUP_ENABLED=true`,
-`TELEGRAM_API_ID` и `TELEGRAM_API_HASH`. Для Telegram-бекапа используется
-основной `TELEGRAM_BOT_TOKEN`, затем проверьте доступ:
+В Runtime settings включите `TELEGRAM_BACKUP_ENABLED` и задайте
+`TELEGRAM_BOT_TOKEN`; в `.env` укажите `TELEGRAM_API_ID` и `TELEGRAM_API_HASH`.
+Затем проверьте доступ:
 
 ```bash
 docker compose run --rm web python manage.py telegram_backup_healthcheck

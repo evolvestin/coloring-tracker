@@ -66,8 +66,12 @@ Vite, Celery и бота. Reverse proxy и туннелирование не и�
 ## Конфигурация и проверка
 
 - Не коммитьте `.env`, `data/`, `node_modules/` и `dist/`.
-- Для Telegram-бекапа задаются `TELEGRAM_BACKUP_ENABLED`,
-  основной `TELEGRAM_BOT_TOKEN`, `TELEGRAM_API_ID` и `TELEGRAM_API_HASH`.
+- `RuntimeSetting` создаётся пустой: миграции и фикстуры не заполняют таблицу.
+  Прикладные настройки добавляются вручную через Django admin; первичный Django
+  superuser создаётся командой `createsuperuser`.
+- Для Telegram-бекапа `TELEGRAM_BACKUP_ENABLED` и основной
+  `TELEGRAM_BOT_TOKEN` задаются в Runtime settings, `TELEGRAM_API_ID` и
+  `TELEGRAM_API_HASH` — в `.env`.
   ID канала и стабильные параметры протокола хранятся в
   `coloring_tracker/backup_constants.py`.
 - После изменения моделей выполняйте `python manage.py makemigrations app`.
