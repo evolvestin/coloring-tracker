@@ -20,7 +20,6 @@ from django.conf import settings
 from coloring_tracker.backup_constants import TELEGRAM_BACKUP_ADMIN_IDS
 
 from .models import TelegramBackup, TelegramBackupPart
-from .runtime_settings import get_runtime_setting
 
 
 class TelegramBackupError(RuntimeError):
@@ -119,7 +118,7 @@ def extract_backup_archive(
 
 class TelegramBotApi:
     def __init__(self, *, token: str | None = None, base_url: str | None = None, session=None):
-        self.token = token or get_runtime_setting('TELEGRAM_BOT_TOKEN')
+        self.token = token or os.getenv('TELEGRAM_BACKUP_TOKEN', '').strip()
         self.base_url = (base_url or settings.TELEGRAM_BACKUP_API_BASE_URL).rstrip('/')
         self.session = session or requests.Session()
         if not self.token:

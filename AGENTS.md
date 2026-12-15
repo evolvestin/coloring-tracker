@@ -77,8 +77,10 @@ Vite, Celery и бота. Reverse proxy и туннелирование не и�
   у serving-процессов нет статического или env-default для этого ключа.
 - Для Telegram-бекапа `TELEGRAM_BACKUP_ENABLED`, `TELEGRAM_BOT_TOKEN`,
   `TELEGRAM_API_ID` и `TELEGRAM_API_HASH` хранятся в секретных Runtime settings.
-  Основной `TELEGRAM_BOT_TOKEN` в `.env` нужен только для получения file_id из
-  `/backup`, если база пуста. Bootstrap-копия API ID/HASH хранится в настройках
+  `TELEGRAM_BOT_TOKEN` приложения имеет отдельные DEV и PROD значения. Токен
+  backup-бота `TELEGRAM_BACKUP_TOKEN` задаётся в `.env` и всегда соответствует
+  production; локальная среда использует его для чтения production backup.
+  Bootstrap-копия API ID/HASH хранится в настройках
   роли PostgreSQL; Django admin синхронизирует её при изменении секретов, чтобы
   запуск локального Bot API не зависел от заполненности app-базы.
   ID канала и стабильные параметры протокола хранятся в

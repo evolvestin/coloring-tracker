@@ -5,9 +5,10 @@ Vue отвечает за WebApp-интерфейс.
 
 ## Локальная разработка в контейнерах
 
-1. Скопируйте `.env.example` в `.env` и задайте инфраструктурные параметры,
-   `TELEGRAM_BOT_TOKEN` для восстановления совершенно пустой базы через `/backup`.
-   Секретные `TELEGRAM_API_ID`/`TELEGRAM_API_HASH` задаются в Runtime settings.
+1. Скопируйте `.env.example` в `.env` и задайте инфраструктурные параметры.
+   Секретный `TELEGRAM_BOT_TOKEN` приложения хранится в Runtime settings отдельно
+   для DEV и PROD. `TELEGRAM_BACKUP_TOKEN` в `.env` — токен production backup-бота,
+   которым локальная среда получает production backup.
 2. Укажите `ENVIRONMENT=DEV` в `.env` и запустите сервисы профилем окружения:
    `docker compose --profile DEV up --build`. На production задайте
    `ENVIRONMENT=PROD`; обычный `docker compose up -d` запускает основные
@@ -29,11 +30,13 @@ Compose запускает PostgreSQL, Redis, Django, Vite, Celery и Telegram-�
 отключена по умолчанию, пока канал не создан. После создания канала добавьте
 бота администратором с правами отправки, удаления и редактирования документов.
 ID канала задаётся только в `coloring_tracker/backup_constants.py`.
-В Runtime settings включите `TELEGRAM_BACKUP_ENABLED` и задайте
-`TELEGRAM_BOT_TOKEN`; копия токена в `.env` используется только для bootstrap
-восстановления пустой базы. `TELEGRAM_API_ID` и `TELEGRAM_API_HASH` хранятся как
-секретные Runtime settings; bootstrap-копия находится в настройках роли
-PostgreSQL, чтобы Bot API запускался до восстановления app-базы.
+В Runtime settings включите `TELEGRAM_BACKUP_ENABLED` и задайте application
+`TELEGRAM_BOT_TOKEN` отдельно для DEV и PROD. `TELEGRAM_BACKUP_TOKEN` в `.env`
+используется только Telegram backup API: для чтения `/backup`, загрузки backup и
+восстановления production backup в локальную среду. `TELEGRAM_API_ID` и
+`TELEGRAM_API_HASH` хранятся как секретные Runtime settings; bootstrap-копия
+находится в настройках роли PostgreSQL, чтобы Bot API запускался до восстановления
+app-базы.
 Затем проверьте доступ:
 
 ```bash

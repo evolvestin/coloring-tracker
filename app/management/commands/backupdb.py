@@ -17,8 +17,8 @@ class Command(BaseCommand):
             raise CommandError('Backup is disabled while DEBUG is enabled')
         if not get_runtime_setting('TELEGRAM_BACKUP_ENABLED', False):
             raise CommandError('Telegram backup is disabled')
-        if not get_runtime_setting('TELEGRAM_BOT_TOKEN'):
-            raise CommandError('TELEGRAM_BOT_TOKEN is not configured')
+        if not os.getenv('TELEGRAM_BACKUP_TOKEN', '').strip():
+            raise CommandError('TELEGRAM_BACKUP_TOKEN is not configured')
         if not settings.TELEGRAM_BACKUP_CHAT_ID:
             raise CommandError('Telegram backup channel ID is not configured')
 

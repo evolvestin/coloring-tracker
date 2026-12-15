@@ -54,9 +54,9 @@ class Command(BaseCommand):
         if not automatic and not get_runtime_setting('TELEGRAM_BACKUP_ENABLED', False):
             raise CommandError('Telegram backup is disabled')
 
-        bootstrap_token = os.getenv('TELEGRAM_BOT_TOKEN', '').strip() if automatic else None
+        bootstrap_token = os.getenv('TELEGRAM_BACKUP_TOKEN', '').strip() if automatic else None
         if automatic and not bootstrap_token:
-            raise CommandError('TELEGRAM_BOT_TOKEN is required to restore an empty database')
+            raise CommandError('TELEGRAM_BACKUP_TOKEN is required to restore an empty database')
         manifest_file_id = options['manifest_file_id']
         reference = options['reference']
         if manifest_file_id and reference:
