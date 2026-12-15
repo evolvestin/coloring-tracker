@@ -1,13 +1,48 @@
-<div class="runtime-setting-value-wrap" data-secret="{{ setting.is_secret|yesno:'true,false' }}"{% if setting.is_secret %} data-reveal-url="{{ setting.reveal_url }}"{% endif %}>
-    {% if setting.has_value %}
+<div>
+    {% if setting %}
         {% if setting.is_secret %}
-        <code class="runtime-setting-value runtime-secret-value" aria-live="polite">••••••••</code>
-        <button class="button runtime-reveal-button" type="button" aria-pressed="false" aria-label="Показать секрет {{ setting_key }}">Показать</button>
+            {% if setting.has_value %}
+            <code class="runtime-secret-value" data-scroll-label="Secret value for {{ setting_key }}">••••••••</code>
+            <button
+                class="button runtime-reveal-button"
+                type="button"
+                data-reveal-url="{{ setting.reveal_url }}"
+                data-reveal-label="Reveal secret value for {{ setting_key }}"
+                data-reveal-error-label="Retry revealing secret value for {{ setting_key }}"
+                aria-pressed="false"
+                aria-label="Reveal secret value for {{ setting_key }}"
+                title="Reveal secret value for {{ setting_key }}"
+            ><span class="runtime-button-icon" aria-hidden="true">visibility</span></button>
+            <button
+                class="button runtime-copy-button"
+                type="button"
+                data-copy-url="{{ setting.reveal_url }}"
+                data-copy-label="Copy secret value for {{ setting_key }}"
+                data-copy-success-label="Copied secret value for {{ setting_key }}"
+                data-copy-error-label="Retry copying secret value for {{ setting_key }}"
+                aria-label="Copy secret value for {{ setting_key }}"
+                title="Copy secret value for {{ setting_key }}"
+            ><span class="runtime-button-icon" aria-hidden="true">content_copy</span></button>
+            {% else %}
+            <span class="quiet">Empty</span>
+            {% endif %}
         {% else %}
-        <code class="runtime-setting-value">{{ setting.value }}</code>
+            {% if setting.has_value %}
+            <code class="runtime-setting-value" data-scroll-label="Value for {{ setting_key }}">{{ setting.value }}</code>
+            <button
+                class="button runtime-copy-button"
+                type="button"
+                data-copy-label="Copy value for {{ setting_key }}"
+                data-copy-success-label="Copied value for {{ setting_key }}"
+                data-copy-error-label="Retry copying value for {{ setting_key }}"
+                aria-label="Copy value for {{ setting_key }}"
+                title="Copy value for {{ setting_key }}"
+            ><span class="runtime-button-icon" aria-hidden="true">content_copy</span></button>
+            {% else %}
+            <span class="quiet">—</span>
+            {% endif %}
         {% endif %}
-        <button class="button runtime-copy-button" type="button" aria-label="Скопировать {{ setting_key }}">Копировать</button>
     {% else %}
-        <span class="quiet">—</span>
+        <span class="quiet">Not set</span>
     {% endif %}
 </div>

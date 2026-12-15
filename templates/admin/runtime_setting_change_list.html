@@ -1,16 +1,17 @@
 {% extends "admin/change_list.html" %}
 {% load static %}
 
-{% block content_title %}<h1>Настройки приложения</h1>{% endblock %}
+{% block content_title %}<h1>Runtime settings</h1>{% endblock %}
 
 {% block result_list %}
 <div class="results runtime-settings-results">
     <table id="result_list" class="runtime-settings-table">
+        <colgroup><col><col><col></colgroup>
         <thead>
             <tr>
-                <th scope="col">Параметр</th>
-                <th scope="col">Production</th>
-                <th scope="col">Локально</th>
+                <th scope="col">Setting</th>
+                <th scope="col">Production (PROD)</th>
+                <th scope="col">Local (DEV)</th>
             </tr>
         </thead>
         <tbody>
@@ -19,7 +20,7 @@
                 <th scope="row">
                     <a class="runtime-setting-key" href="{{ group.edit_url }}">{{ group.key }}</a>
                     {% if group.description %}<div class="quiet runtime-setting-description">{{ group.description }}</div>{% endif %}
-                    <div class="quiet runtime-setting-type">{{ group.value_type }}{% if group.is_secret %} · секрет{% endif %}</div>
+                    <div class="quiet runtime-setting-type">{{ group.value_type }}{% if group.is_secret %} · Secret{% endif %}</div>
                 </th>
                 {% if group.values_match %}
                 <td class="runtime-setting-value-cell" colspan="2">{% include "admin/includes/runtime_setting_value.html" with setting=group.production setting_key=group.key %}</td>
@@ -29,7 +30,7 @@
                 {% endif %}
             </tr>
             {% empty %}
-            <tr><td colspan="3">Настройки не найдены.</td></tr>
+            <tr><td colspan="3">No settings match this search.</td></tr>
             {% endfor %}
         </tbody>
     </table>
@@ -40,6 +41,7 @@
 
 {% block extrahead %}
 {{ block.super }}
-<link rel="stylesheet" href="{% static 'app/admin/runtime-settings.css' %}">
-<script src="{% static 'app/admin/runtime-settings.js' %}" defer></script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons">
+<link rel="stylesheet" href="{% static 'app/admin/runtime-settings.css' %}?v=2">
+<script src="{% static 'app/admin/runtime-settings.js' %}?v=2" defer></script>
 {% endblock extrahead %}

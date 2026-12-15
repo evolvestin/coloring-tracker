@@ -646,9 +646,9 @@ class TelegramBackupPart(models.Model):
 
 class RuntimeSetting(models.Model):
     class ValueType(models.TextChoices):
-        STRING = 'string', 'Текст'
-        INTEGER = 'integer', 'Целое число'
-        BOOLEAN = 'boolean', 'Да/нет'
+        STRING = 'string', 'Text'
+        INTEGER = 'integer', 'Integer'
+        BOOLEAN = 'boolean', 'Boolean'
 
     key = models.CharField('Ключ', max_length=100, unique=True)
     production_value = models.TextField('Production', blank=True, default='')

@@ -7,7 +7,10 @@ Vue отвечает за WebApp-интерфейс.
 
 1. Скопируйте `.env.example` в `.env`. Для открытия приложения в Telegram
    задайте `TELEGRAM_WEBAPP_URL` — URL опубликованного WebApp.
-2. Запустите сервисы: `docker compose up --build`.
+2. Укажите `ENVIRONMENT=DEV` в `.env` и запустите сервисы профилем окружения:
+   `docker compose --profile DEV up --build`. На production задайте
+   `ENVIRONMENT=PROD`; обычный `docker compose up -d` запускает основные
+   сервисы без Vite frontend.
 
 Для просмотра интерфейса в браузере откройте `http://localhost:8022/<telegram_id>/`.
 Это локальный iframe-предпросмотр с сохранёнными размерами WebApp и без
@@ -55,7 +58,7 @@ python manage.py rebuild_cover_previews
 Для поддержки проекта через Telegram Stars включите `TELEGRAM_STARS_ENABLED=true`.
 Быстрые варианты суммы хранятся в константе `DONATION_PRESETS`, а пользователь
 может указать любую целую сумму. В локальной разработке при
-`DJANGO_DEBUG=true` или `VITE_DEV_MODE=true` экран автоматически использует
+`ENVIRONMENT=DEV` или `VITE_DEV_MODE=true` экран автоматически использует
 безопасный тестовый сценарий: Stars не списываются, а оплату можно подтвердить
 кнопкой «Проверить без списания».
 Порты Django и Vite доступны только с `localhost`; reverse proxy,

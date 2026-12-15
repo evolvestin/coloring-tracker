@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from coloring_tracker import backup_constants
@@ -8,7 +9,10 @@ from coloring_tracker import backup_constants
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
 SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'unsafe-development-key')
-DEBUG = os.getenv('DJANGO_DEBUG', 'false').lower() == 'true'
+ENVIRONMENT = os.getenv('ENVIRONMENT', 'DEV').strip().upper()
+if ENVIRONMENT not in {'DEV', 'PROD'}:
+    raise ImproperlyConfigured('ENVIRONMENT must be DEV or PROD')
+DEBUG = ENVIRONMENT == 'DEV'
 ALLOWED_HOSTS = ['*']
 
 csrf_origins_env = os.getenv('DJANGO_CSRF_TRUSTED_ORIGINS', '')

@@ -56,7 +56,8 @@ Vite, Celery и бота. Reverse proxy и туннелирование не и�
 
 ## Локальная разработка
 
-- Основной запуск: `docker compose up --build`.
+- `ENVIRONMENT` (`DEV` или `PROD`) задаёт Compose-профиль Vite.
+  Локальный запуск: `docker compose --profile DEV up --build`.
 - Django и Vite можно запускать на машине при локальных PostgreSQL и Redis.
 - Локальный iframe-предпросмотр доступен по `http://localhost:8022/<telegram_id>/`.
 - Production-сборка Vue использует Vite manifest; dev-режим включается `VITE_DEV_MODE=true`.

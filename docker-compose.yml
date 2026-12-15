@@ -63,6 +63,8 @@ services:
       - "${VITE_DEV_SERVER_PORT:-5173}:5173"
     environment:
       NODE_ENV: development
+    profiles:
+      - ${ENVIRONMENT:-DEV}
 
   web:
     build: .
@@ -98,8 +100,6 @@ services:
     depends_on:
       app-init:
         condition: service_completed_successfully
-      frontend:
-        condition: service_started
       telegram-bot-api:
         condition: service_started
 

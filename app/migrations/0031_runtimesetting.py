@@ -7,7 +7,6 @@ from django.db import migrations, models
 
 ENVIRONMENT_KEYS = (
     'DJANGO_SECRET_KEY',
-    'DJANGO_DEBUG',
     'DJANGO_CSRF_TRUSTED_ORIGINS',
     'DJANGO_SUPERUSER_USERNAME',
     'DJANGO_SUPERUSER_EMAIL',
@@ -16,7 +15,6 @@ ENVIRONMENT_KEYS = (
     'VITE_DEV_MODE',
     'VITE_DEV_SERVER_HOST',
     'VITE_DEV_SERVER_PORT',
-    'COMPOSE_PROFILES',
     'POSTGRES_DB',
     'POSTGRES_USER',
     'POSTGRES_PASSWORD',
@@ -47,7 +45,6 @@ INTEGER_KEYS = {
     'TELEGRAM_SUGGESTIONS_CHAT_ID',
 }
 BOOLEAN_KEYS = {
-    'DJANGO_DEBUG',
     'VITE_DEV_MODE',
     'TELEGRAM_STARS_ENABLED',
     'TELEGRAM_STARS_TEST_MODE',
@@ -59,7 +56,7 @@ def seed_settings_from_environment(apps, schema_editor):
     RuntimeSetting = apps.get_model('app', 'RuntimeSetting')
     environment = (
         'DEV'
-        if os.environ.get('DJANGO_DEBUG', '').strip().lower() in {'1', 'true', 'yes', 'on'}
+        if os.environ.get('ENVIRONMENT', 'DEV').strip().upper() == 'DEV'
         else 'PROD'
     )
     rows = []

@@ -1,50 +1,214 @@
-.runtime-settings-table {
+/* Keep this page close to Django admin's existing table and theme. */
+#content {
+    --runtime-space-1: 4px;
+    --runtime-space-2: 8px;
+    --runtime-space-3: 12px;
+    --runtime-space-4: 16px;
+}
+
+#content > h1 {
+    margin: 0 0 var(--runtime-space-4);
+}
+
+#changelist #toolbar {
+    margin-bottom: var(--runtime-space-4);
+}
+
+#changelist .runtime-settings-results {
+    overflow-x: auto;
+    margin-top: var(--runtime-space-2);
+}
+
+#changelist .runtime-settings-table {
     width: 100%;
+    min-width: 720px;
     table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 0;
 }
 
-.runtime-settings-table th:first-child {
-    width: 25%;
+#changelist .runtime-settings-table col:first-child {
+    width: 32%;
 }
 
-.runtime-settings-table td,
-.runtime-settings-table th {
-    vertical-align: top;
+#changelist .runtime-settings-table col:nth-child(2),
+#changelist .runtime-settings-table col:nth-child(3) {
+    width: 34%;
+}
+
+#changelist .runtime-settings-table thead th {
+    padding: var(--runtime-space-3) var(--runtime-space-4);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: .035em;
+    text-transform: uppercase;
+}
+
+#changelist .runtime-settings-table tbody th,
+#changelist .runtime-settings-table tbody td {
+    padding: var(--runtime-space-4);
+    vertical-align: middle;
+}
+
+#changelist .runtime-settings-table tbody th {
+    text-align: left;
+    font-weight: 500;
+}
+
+#changelist .runtime-setting-key {
+    display: inline-block;
+    max-width: 100%;
     overflow-wrap: anywhere;
+    font-size: 14px;
+    font-weight: 650;
 }
 
-.runtime-setting-key {
-    font-weight: 600;
+#changelist .runtime-setting-description,
+#changelist .runtime-setting-type {
+    display: block;
+    margin-top: var(--runtime-space-2);
+    line-height: 1.45;
 }
 
-.runtime-setting-description,
-.runtime-setting-type {
-    margin-top: 0.25rem;
+#changelist .runtime-setting-description {
+    font-size: 13px;
 }
 
-.runtime-setting-type {
-    font-size: 0.85em;
+#changelist .runtime-setting-description + .runtime-setting-type {
+    margin-top: var(--runtime-space-1);
 }
 
-.runtime-setting-value-wrap {
+#changelist .runtime-setting-type {
+    font-size: 12px;
+}
+
+#changelist .runtime-setting-value-cell > div {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 0.4rem;
+    gap: var(--runtime-space-2);
+    min-width: 0;
 }
 
-.runtime-setting-value {
+#changelist .runtime-settings-table code.runtime-secret-value,
+#changelist .runtime-settings-table td > div > code {
+    display: block;
+    box-sizing: border-box;
+    flex: 1 1 auto;
+    min-width: 0;
     max-width: 100%;
-    white-space: pre-wrap;
-    word-break: break-word;
-}
-
-.runtime-setting-value-wrap button {
+    height: 36px;
+    padding: var(--runtime-space-2) var(--runtime-space-3);
+    overflow-x: auto;
+    overflow-y: hidden;
+    border: 1px solid var(--hairline-color, #ddd);
+    border-radius: 4px;
+    background: var(--darkened-bg, #f8f8f8);
+    color: var(--body-fg, inherit);
+    font-size: 13px;
+    line-height: 1.35;
     white-space: nowrap;
+    scrollbar-width: none;
 }
 
-@media (max-width: 767px) {
-    .runtime-settings-table th:first-child {
-        width: 30%;
+#changelist .runtime-settings-table code::-webkit-scrollbar {
+    display: none;
+}
+
+#changelist .runtime-settings-table code:focus-visible {
+    outline: 2px solid var(--link-fg, var(--accent, #417690));
+    outline-offset: 1px;
+}
+
+#changelist .runtime-settings-table .runtime-secret-value {
+    transition: color .16s ease, border-color .16s ease;
+}
+
+#changelist .runtime-settings-table .runtime-secret-value.is-revealing {
+    animation: runtime-secret-in .22s ease-out both;
+}
+
+#changelist .runtime-settings-table .runtime-reveal-button,
+#changelist .runtime-settings-table .runtime-copy-button {
+    box-sizing: border-box;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 1px solid var(--hairline-color, #bbb);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--link-fg, var(--body-fg, inherit));
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: background-color .16s ease, border-color .16s ease, color .16s ease;
+}
+
+#changelist .runtime-settings-table .runtime-button-icon {
+    display: inline-block;
+    font-family: "Material Icons";
+    font-size: 20px;
+    font-weight: normal;
+    line-height: 1;
+    white-space: nowrap;
+    direction: ltr;
+}
+
+#changelist .runtime-settings-table .runtime-reveal-button:hover:not(:disabled),
+#changelist .runtime-settings-table .runtime-copy-button:hover:not(:disabled) {
+    border-color: var(--link-fg, var(--accent, #417690));
+    background: var(--darkened-bg, rgba(0, 0, 0, .04));
+}
+
+#changelist .runtime-settings-table .runtime-reveal-button:focus-visible,
+#changelist .runtime-settings-table .runtime-copy-button:focus-visible {
+    outline: 2px solid var(--link-fg, var(--accent, #417690));
+    outline-offset: 2px;
+}
+
+#changelist .runtime-settings-table .runtime-reveal-button:disabled,
+#changelist .runtime-settings-table .runtime-copy-button:disabled {
+    cursor: wait;
+    opacity: .7;
+}
+
+#changelist .runtime-settings-table .runtime-copy-button.is-copied {
+    border-color: var(--accent, #417690);
+    color: var(--accent, #417690);
+}
+
+#changelist .runtime-settings-table tbody tr:hover .runtime-setting-key {
+    color: var(--link-hover-color, var(--link-fg, inherit));
+}
+
+@keyframes runtime-secret-in {
+    from { opacity: .35; }
+    to { opacity: 1; }
+}
+
+@media (max-width: 900px) {
+    #changelist .runtime-settings-table tbody th,
+    #changelist .runtime-settings-table tbody td {
+        padding: var(--runtime-space-3);
+    }
+
+    #changelist .runtime-setting-value-cell > div {
+        gap: var(--runtime-space-2);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #changelist .runtime-settings-table *,
+    #changelist .runtime-settings-table *::before,
+    #changelist .runtime-settings-table *::after {
+        scroll-behavior: auto !important;
+        animation-duration: .01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: .01ms !important;
     }
 }
