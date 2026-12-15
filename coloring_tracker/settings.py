@@ -88,7 +88,34 @@ def _load_django_secret_key():
 
 SECRET_KEY = _load_django_secret_key()
 
-csrf_origins_env = os.getenv('DJANGO_CSRF_TRUSTED_ORIGINS', '')
+def _load_runtime_setting_value(key):
+    database = DATABASES['default']
+    try:
+        import psycopg
+
+        with psycopg.connect(
+            dbname=database['NAME'],
+            user=database['USER'],
+            password=database['PASSWORD'],
+            host=database['HOST'],
+            port=database['PORT'],
+            connect_timeout=3,
+        ) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'SELECT production_value, development_value '
+                    'FROM app_runtimesetting WHERE key = %s',
+                    (key,),
+                )
+                row = cursor.fetchone()
+    except Exception:
+        return ''
+    if row is None:
+        return ''
+    return row[1] if ENVIRONMENT == 'DEV' else row[0]
+
+
+csrf_origins_env = _load_runtime_setting_value('DJANGO_CSRF_TRUSTED_ORIGINS')
 CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in csrf_origins_env.split(',') if origin.strip()]
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 

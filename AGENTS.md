@@ -75,6 +75,8 @@ Vite, Celery и бота. Reverse proxy и туннелирование не и�
   из другого окружения.
 - Django signing key хранится как секретный `RuntimeSetting` `DJANGO_SECRET_KEY`;
   у serving-процессов нет статического или env-default для этого ключа.
+- `DJANGO_CSRF_TRUSTED_ORIGINS` хранится в `RuntimeSetting` по окружениям и
+  загружается Django при старте; в `.env` origin не дублируется.
 - Для Telegram-бекапа `TELEGRAM_BACKUP_ENABLED`, `TELEGRAM_BOT_TOKEN`,
   `TELEGRAM_API_ID` и `TELEGRAM_API_HASH` хранятся в секретных Runtime settings.
   `TELEGRAM_BOT_TOKEN` приложения имеет отдельные DEV и PROD значения. Токен
