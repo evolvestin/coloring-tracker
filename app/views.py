@@ -92,10 +92,7 @@ DONATION_MAX_STARS = 10_000
 
 
 def stars_test_mode_enabled():
-    return (
-        settings.DEBUG
-        or get_runtime_setting('TELEGRAM_STARS_TEST_MODE', False)
-    )
+    return settings.DEBUG
 
 
 def stars_enabled():

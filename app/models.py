@@ -669,7 +669,7 @@ class RuntimeSetting(models.Model):
         return self.key
 
     def value_for_environment(self, environment):
-        if environment == 'DEV' and self.development_value != '':
+        if environment == 'DEV':
             return self.development_value
         return self.production_value
 
