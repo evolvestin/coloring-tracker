@@ -45,7 +45,7 @@ docker compose run --rm worker python manage.py backupdb
 ```
 
 Каждый бекап публикуется отдельными файлами: сначала части PostgreSQL custom dump,
-затем отдельные файлы `data/media`. JSON manifest хранит тип, путь, порядок,
+затем только оригиналы обложек, фото работ и цветовых кодов. JSON manifest хранит тип, путь, порядок,
 размер, SHA-256 и Telegram `file_id` для каждого файла и части. Старые ZIP-бекапы
 тоже поддерживаются при восстановлении.
 Для восстановления нужен `file_id` manifest и явное подтверждение:
@@ -58,15 +58,37 @@ Manifest можно восстановить даже без локальных 
 тоже учитывает `ENVIRONMENT`: DEV получает только базу, PROD — базу и медиафайлы. Старые команды
 `backup_tracker_database` и `restore_tracker_backup` сохранены как алиасы.
 
-После восстановления базы или медиа на продакшене пересоберите все маленькие
-превью обложек командой:
+Производные изображения хранятся отдельно в `data/derived-media`, не попадают в
+бекап и повторно строятся из оригиналов в фоне. После восстановления можно
+поставить генерацию отсутствующих размеров в очередь:
 
 ```bash
-python manage.py rebuild_cover_previews
+python manage.py rebuild_image_variants
 ```
 
-Команда не изменяет исходные изображения. Она также удаляет устаревшие превью
-у раскрасок, у которых исходная обложка была удалена.
+Small — фиксированный холст 360×480, medium — 720×960, оба WebP; large всегда
+отдаёт оригинальный файл без изменения. Каталог и сетки используют small,
+личная обложка в коллекции — medium, просмотр изображения — large. Бэкфилл
+обрабатывает один источник за шаг с паузой 2 секунды; интервал можно увеличить
+активным переопределением `IMAGE_VARIANT_BACKFILL_INTERVAL_SECONDS` типа Integer
+в RuntimeSetting отдельно для DEV/PROD. Code default — 2 секунды. Для двух
+размеров обложки изображение декодируется один раз.
+
+PostgreSQL загружает `pg_stat_statements` при старте. Миграция создаёт расширение,
+а Postgres сохраняет статистику между перезапусками (`pg_stat_statements.save`).
+Для просмотра тяжёлых запросов:
+
+```sql
+SELECT calls, round(total_exec_time::numeric, 1) AS total_ms,
+       round(mean_exec_time::numeric, 1) AS mean_ms, rows, left(query, 240) AS query
+FROM pg_stat_statements
+ORDER BY total_exec_time DESC
+LIMIT 30;
+```
+
+Sentry включается секретным RuntimeSetting `SENTRY_DSN`; без DSN отправки
+телеметрии нет. `SENTRY_TRACES_SAMPLE_RATE` задаёт долю трассировок через
+RuntimeSetting (code default — 0.05).
 
 Для поддержки проекта через Telegram Stars включите `TELEGRAM_STARS_ENABLED=true`.
 Быстрые варианты суммы хранятся в константе `DONATION_PRESETS`, а пользователь

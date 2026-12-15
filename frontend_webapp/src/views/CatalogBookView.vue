@@ -28,7 +28,7 @@ onMounted(load)
   <section v-if="data" class="page catalog-book-view">
     <header><button class="back" aria-label="Назад" @click="router.back()"><svg viewBox="0 0 24 24" fill="none"><path d="m14.5 5-7 7 7 7"/></svg></button><div><p class="eyebrow">ПРОСМОТР РАСКРАСКИ</p><h1>{{ data.book.title }}</h1><p>{{ data.book.author || 'Раскраска' }}</p></div></header>
     <div class="catalog-book-intro">
-      <img v-if="data.book.cover_preview" :src="data.book.cover_preview" :alt="data.book.title" decoding="async">
+      <img v-if="data.book.cover_small" :src="data.book.cover_small" :alt="data.book.title" decoding="async">
       <div v-else class="cover-placeholder" aria-label="Обложка пока не добавлена">❀</div>
       <div>
         <p v-if="data.book.publisher" class="catalog-publisher">{{ data.book.publisher }}</p>

@@ -66,9 +66,46 @@ def create_backup_archive(
         archive.write(db_dump_path, arcname='db.dump')
         if not media_root.exists():
             return
+        original_names = _referenced_original_media_names()
         for file_path in media_root.rglob('*'):
-            if file_path.is_file() and not file_path.is_symlink():
+            if (
+                file_path.is_file()
+                and not file_path.is_symlink()
+                and _is_original_media(file_path.relative_to(media_root))
+                and file_path.relative_to(media_root).as_posix() in original_names
+            ):
                 archive.write(file_path, arcname=Path('media') / file_path.relative_to(media_root))
+
+
+def _is_original_media(relative_path: Path) -> bool:
+    """Allow only canonical uploaded sources into the off-site backup."""
+    path = relative_path.as_posix()
+    return path.startswith(
+        (
+            'books/covers/',
+            'books/cover-originals/',
+            'works/originals/',
+            'color-codes/originals/',
+        )
+    ) and '/cover-previews/' not in path
+
+
+def _referenced_original_media_names() -> set[str]:
+    """Return only source files referenced by image fields in the database."""
+    from app.models import ColoringBook, ColoringColorCode, ColoringPagePhoto
+
+    names = set()
+    for model, primary_field, fallback_field in (
+        (ColoringBook, 'cover_original', 'cover'),
+        (ColoringPagePhoto, 'original_image', 'image'),
+        (ColoringColorCode, 'original_image', 'image'),
+    ):
+        queryset = model.objects.only(primary_field, fallback_field)
+        for instance in queryset.iterator(chunk_size=500):
+            source = getattr(instance, primary_field) or getattr(instance, fallback_field)
+            if source and _is_original_media(Path(source.name)):
+                names.add(source.name)
+    return names
 
 
 def extract_backup_archive(
@@ -447,8 +484,15 @@ def _backup_sources(database_path: str, media_root: str | os.PathLike[str] | Non
     root = Path(media_root)
     if not root.exists():
         return sources
+    original_names = _referenced_original_media_names()
     media_paths = sorted(
-        (path for path in root.rglob('*') if path.is_file() and not path.is_symlink()),
+        (
+            path for path in root.rglob('*')
+            if path.is_file()
+            and not path.is_symlink()
+            and _is_original_media(path.relative_to(root))
+            and path.relative_to(root).as_posix() in original_names
+        ),
         key=lambda path: path.relative_to(root).as_posix(),
     )
     sources.extend(

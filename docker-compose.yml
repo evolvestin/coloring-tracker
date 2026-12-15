@@ -15,7 +15,7 @@ services:
     environment:
       POSTGRES_DB: coloring
       POSTGRES_USER: user
-    command: postgres -c max_connections=100 -c shared_buffers=256MB
+    command: postgres -c max_connections=100 -c shared_buffers=256MB -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.save=on
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -28,6 +28,11 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   app-init:
     build: .
@@ -43,11 +48,13 @@ services:
       - ./coloring_tracker:/app/coloring_tracker
       - ./templates:/app/templates
       - ./manage.py:/app/manage.py
-    command: sh -c "python manage.py migrate --noinput && python manage.py restoredb --if-empty && python manage.py collectstatic --noinput"
+    command: sh -c "python manage.py migrate --noinput && python manage.py restoredb --if-empty && python manage.py collectstatic --noinput && python manage.py rebuild_image_variants"
     depends_on:
       init:
         condition: service_completed_successfully
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       telegram-bot-api:
         condition: service_started
@@ -141,7 +148,7 @@ services:
       app-init:
         condition: service_completed_successfully
       redis:
-        condition: service_started
+        condition: service_healthy
       telegram-bot-api:
         condition: service_started
 
@@ -162,7 +169,7 @@ services:
       app-init:
         condition: service_completed_successfully
       redis:
-        condition: service_started
+        condition: service_healthy
 
   telegram-bot-api:
     image: aiogram/telegram-bot-api@sha256:a6cbb08dd181df11bbe4dc71ab8d74a6c97e0c1fa148f5c7c617affca42de9ef

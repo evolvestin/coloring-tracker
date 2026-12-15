@@ -32,6 +32,7 @@ from app.models import (
     TrackerUser,
     UserBook,
 )
+from app.image_uploads import clone_image_upload
 from app.page_import import ColoringBookPagesImportForm, sync_book_pages
 
 
@@ -130,7 +131,7 @@ class ColoringBookAdminForm(forms.ModelForm):
         )
         self.fields['report_icon'].widget.attrs['data-icon-counts'] = icon_counts
         self.fields['cover'].label = 'Обложка'
-        self.fields['cover'].help_text = 'Загрузите один файл. Превью для каталога создастся автоматически.'
+        self.fields['cover'].help_text = 'Загрузите исходное изображение. Размеры для интерфейса создаются в фоне.'
 
 
 class ColoringPageFormSet(forms.BaseInlineFormSet):
@@ -243,11 +244,8 @@ class ColoringBookAdmin(admin.ModelAdmin):
         return super().get_ordering(request) if request.GET.get('o') else ()
 
     def save_model(self, request, obj, form, change):
-        # cover_original is an internal source for the image editor, not a
-        # second upload. Admin uploads are already the source image, so the
-        # API falls back to cover when no editor-specific source exists.
-        if 'cover' in form.changed_data:
-            obj.cover_original = ''
+        if 'cover' in form.changed_data and obj.cover:
+            obj.cover_original = clone_image_upload(obj.cover)
         super().save_model(request, obj, form, change)
 
     @admin.display(description='Источник')

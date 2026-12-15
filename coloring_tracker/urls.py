@@ -62,4 +62,5 @@ urlpatterns = [
     path('tracker-preview/<int:telegram_id>/', views.tracker_preview, name='tracker-preview'),
     path('', views.webapp_index),
     re_path(r'^media/(?P<path>.*)$', serve, {'document_root': settings.MEDIA_ROOT}),
+    re_path(r'^derived-media/(?P<path>.*)$', views.serve_derived_media),
 ]

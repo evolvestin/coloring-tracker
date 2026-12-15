@@ -16,6 +16,126 @@ from app.models import ColoringSuggestion, StarDonation
 from app.runtime_settings import get_runtime_setting
 
 logger = logging.getLogger(__name__)
+VARIANT_BACKFILL_LOCK = 'coloring-tracker:image-variant-backfill'
+VARIANT_BACKFILL_MODELS = (
+    ('app.ColoringBook', 'cover', 'cover_original', ('small', 'medium')),
+    ('app.ColoringPagePhoto', 'image', 'original_image', ('small',)),
+    ('app.ColoringColorCode', 'image', 'original_image', ('small',)),
+)
+
+
+@shared_task(rate_limit='1/s', acks_late=True, reject_on_worker_lost=True)
+def generate_image_variants(model_label, object_id, source_name, sizes):
+    """Generate disposable WebP variants from the edited display rendition."""
+    from django.apps import apps
+
+    model = apps.get_model(model_label)
+    instance = model.objects.filter(pk=object_id).first()
+    if instance is None:
+        return False
+    field = (
+        instance.cover or instance.cover_original
+        if model_label == 'app.ColoringBook'
+        else instance.image or instance.original_image
+    )
+    if not field or field.name != source_name:
+        return False
+    _generate_variants(field, source_name, sizes)
+    return True
+
+
+def _generate_variants(field, source_name, sizes):
+    from app.image_variants import VARIANT_STORAGE, build_variants, variant_name
+
+    missing = [
+        size for size in sizes
+        if not VARIANT_STORAGE.exists(variant_name(source_name, size))
+    ]
+    if not missing:
+        return
+    try:
+        outputs = build_variants(field, missing)
+    except Exception:
+        logger.exception('Could not build image variants for %s', field.name)
+        return
+    for size, output in outputs.items():
+        try:
+            name = variant_name(source_name, size)
+            VARIANT_STORAGE.save(name, output)
+        except Exception:
+            logger.exception('Could not generate %s image variant for %s', size, field.name)
+
+
+@shared_task
+def schedule_missing_image_variants():
+    """Start one resumable, low-priority sweep if no sweep is already running."""
+    import redis
+    from django.conf import settings
+
+    client = redis.Redis.from_url(settings.CELERY_BROKER_URL)
+    if client.set(VARIANT_BACKFILL_LOCK, '1', nx=True, ex=86400):
+        rebuild_image_variants_step.delay(0, 0)
+        return True
+    return False
+
+
+@shared_task(acks_late=True, reject_on_worker_lost=True)
+def rebuild_image_variants_step(model_index=0, after_id=0, after_title=''):
+    """Generate one missing image and enqueue the next step after a short pause."""
+    import redis
+    from django.apps import apps
+    from django.conf import settings
+    from app.image_variants import VARIANT_STORAGE, variant_name
+
+    client = redis.Redis.from_url(settings.CELERY_BROKER_URL)
+    if not client.exists(VARIANT_BACKFILL_LOCK):
+        return False
+    client.expire(VARIANT_BACKFILL_LOCK, 86400)
+
+    try:
+        backfill_interval = max(
+            1.0, float(get_runtime_setting('IMAGE_VARIANT_BACKFILL_INTERVAL_SECONDS', 2))
+        )
+    except (TypeError, ValueError):
+        logger.warning('Invalid image variant backfill interval; using the 2 second default')
+        backfill_interval = 2.0
+
+    for index in range(model_index, len(VARIANT_BACKFILL_MODELS)):
+        label, primary_name, fallback_name, sizes = VARIANT_BACKFILL_MODELS[index]
+        model = apps.get_model(label)
+        queryset = model.objects.all()
+        cursor_id = after_id if index == model_index else 0
+        # Keep the cursor and ordering consistent across every step. Mixing title
+        # order after the first PK-ordered item can skip books before that title.
+        queryset = queryset.filter(pk__gt=cursor_id).order_by('pk')
+        for instance in queryset.iterator(chunk_size=100):
+            source = getattr(instance, primary_name) or getattr(instance, fallback_name)
+            if not source:
+                continue
+            # Variants from the earlier implementation were keyed to the raw
+            # source. Remove those disposable files when switching each record
+            # to its edited display rendition.
+            original = getattr(instance, fallback_name)
+            if original and original.name != source.name:
+                for size in sizes:
+                    VARIANT_STORAGE.delete(variant_name(original.name, size))
+            missing = [
+                size for size in sizes
+                if not VARIANT_STORAGE.exists(variant_name(source.name, size))
+            ]
+            if not missing:
+                continue
+            _generate_variants(source, source.name, missing)
+            rebuild_image_variants_step.apply_async(
+                args=(index, instance.pk, getattr(instance, 'title', '')),
+                countdown=backfill_interval,
+            )
+            return True
+        after_id = 0
+
+    client.delete(VARIANT_BACKFILL_LOCK)
+    logger.info('Image variant backfill completed')
+    return True
 
 
 @shared_task

@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from django.test import TestCase
 
-from app.models import TelegramBackup
+from app.models import ColoringBook, ColoringPage, ColoringPagePhoto, TelegramBackup, TrackerUser, UserBook
 from app.telegram_backup import (
     TelegramBackupError,
     TelegramBotApi,
@@ -164,23 +164,57 @@ class TelegramBackupTests(TestCase):
             archive_path = root / 'backup.zip'
             extracted_root = root / 'extracted'
             db_dump.write_bytes(b'postgres-dump')
-            (media_root / 'covers').mkdir(parents=True)
-            (media_root / 'covers' / 'book.jpg').write_bytes(b'image-bytes')
+            (media_root / 'books' / 'covers').mkdir(parents=True)
+            (media_root / 'books' / 'covers' / 'processed.webp').write_bytes(b'derivative')
+            (media_root / 'books' / 'cover-originals').mkdir(parents=True)
+            (media_root / 'books' / 'cover-originals' / 'book.jpg').write_bytes(b'image-bytes')
+            (media_root / 'works' / '2026' / '12').mkdir(parents=True)
+            (media_root / 'works' / '2026' / '12' / 'small.webp').write_bytes(b'derivative')
+            (media_root / 'works' / 'originals' / '2026' / '12').mkdir(parents=True)
+            (media_root / 'works' / 'originals' / '2026' / '12' / 'photo.png').write_bytes(
+                b'original-image'
+            )
+            book = ColoringBook.objects.create(
+                title='Backup fixture',
+                cover='books/covers/processed.webp',
+                cover_original='books/cover-originals/book.jpg',
+            )
+            user = TrackerUser.objects.create(session_key='backup-test')
+            user_book = UserBook.objects.create(book=book, user=user)
+            page = ColoringPage.objects.create(book=book, number=1)
+            ColoringPagePhoto.objects.create(
+                user_book=user_book,
+                page=page,
+                image='works/2026/12/small.webp',
+                original_image='works/originals/2026/12/photo.png',
+            )
 
             create_backup_archive(db_dump, media_root, archive_path)
 
             with zipfile.ZipFile(archive_path) as archive:
                 self.assertEqual(
                     sorted(archive.namelist()),
-                    ['db.dump', 'media/covers/book.jpg'],
+                    [
+                        'db.dump',
+                        'media/books/cover-originals/book.jpg',
+                        'media/works/originals/2026/12/photo.png',
+                    ],
                 )
             extracted_db, extracted_media = extract_backup_archive(archive_path, extracted_root)
 
             self.assertEqual(extracted_db.read_bytes(), b'postgres-dump')
             self.assertEqual(
-                (extracted_media / 'covers' / 'book.jpg').read_bytes(),
+                (extracted_media / 'books' / 'cover-originals' / 'book.jpg').read_bytes(),
                 b'image-bytes',
             )
+            self.assertFalse(
+                (extracted_media / 'books' / 'covers' / 'processed.webp').exists()
+            )
+            self.assertEqual(
+                (extracted_media / 'works' / 'originals' / '2026' / '12' / 'photo.png').read_bytes(),
+                b'original-image',
+            )
+            self.assertFalse((extracted_media / 'works' / '2026' / '12' / 'small.webp').exists())
 
     def test_media_groups_do_not_have_single_item_remainder(self):
         source = self._temp_file(b'abcdefghijk')

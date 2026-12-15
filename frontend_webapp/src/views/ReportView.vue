@@ -101,7 +101,7 @@ function monthLabel(value) {
   return capitalize(new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' }).format(date))
 }
 function openPhoto(work) {
-  activePhoto.value = { src: work.photo, title: `Фото работы · стр. ${work.page}` }
+  activePhoto.value = { src: work.photo_large || work.photo, title: `Фото работы · стр. ${work.page}` }
 }
 function closePhoto() {
   activePhoto.value = null

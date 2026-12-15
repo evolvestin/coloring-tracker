@@ -14,10 +14,11 @@ from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
 from django.core.exceptions import PermissionDenied, RequestDataTooBig
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
+from django.views.static import serve as static_serve
 from django.views.decorators.clickjacking import xframe_options_sameorigin
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
@@ -31,6 +32,8 @@ from app.marker_constants import (
     MARKER_TYPE_LABELS,
     MARKER_TYPES,
 )
+from app.image_variants import variant_url
+from app.image_uploads import clone_image_upload
 from app.models import (
     FLOWER_ICONS,
     ColoringBook,
@@ -134,6 +137,12 @@ def media_url(request, field, updated_at=None):
     # Keep this relative so media always use the current WebApp origin.
     url = field.url
     return f'{url}?v={int(updated_at.timestamp())}' if updated_at else url
+
+
+def serve_derived_media(request, path):
+    response = static_serve(request, path, document_root=settings.DERIVED_MEDIA_ROOT)
+    response['Cache-Control'] = 'public, max-age=31536000, immutable'
+    return response
 
 
 def validate_image_upload(upload):
@@ -320,9 +329,15 @@ def book_data(user_book):
         'catalog_id': user_book.book_id,
         'title': user_book.book.title,
         'author': user_book.book.author,
-        'cover': user_book.book.cover.url if user_book.book.cover else '',
-        'cover_preview': (
-            user_book.book.cover_preview.url if user_book.book.cover_preview else ''
+        'cover': variant_url(
+            user_book.book.cover or user_book.book.cover_original,
+            'small',
+            user_book.book.updated_at,
+        ),
+        'cover_medium': variant_url(
+            user_book.book.cover or user_book.book.cover_original,
+            'medium',
+            user_book.book.updated_at,
         ),
         'cover_source': (
             user_book.book.cover_original.url
@@ -493,8 +508,11 @@ def tracker_catalog(request):
     owned = {item.book_id for item in collection_books}
     collection = {item.book_id: item for item in collection_books}
     query = request.GET.get('q', '').strip()
-    catalogue = ColoringBook.objects.filter(owner__isnull=True, is_published=True).prefetch_related(
-        'pages'
+    catalogue = ColoringBook.objects.filter(owner__isnull=True, is_published=True).annotate(
+        _catalog_work_count=Count('pages', distinct=True),
+        _catalog_spread_count=Count(
+            'pages', filter=Q(pages__spread_end__isnull=False), distinct=True
+        ),
     )
     if query:
         catalogue = catalogue.filter(
@@ -507,9 +525,11 @@ def tracker_catalog(request):
                     'id': book.id,
                     'title': book.title,
                     'author': book.author,
-                    'cover_preview': book.cover_preview.url if book.cover_preview else '',
-                    'pages': book.total_pages_count,
-                    'spreads': book.spreads_count,
+                    'cover_small': variant_url(
+                        book.cover or book.cover_original, 'small', book.updated_at
+                    ),
+                    'pages': book._catalog_work_count + book._catalog_spread_count,
+                    'spreads': book._catalog_spread_count,
                     'owned': book.id in owned,
                     'collection_id': collection[book.id].id if book.id in collection else None,
                     'completed': collection[book.id].works.count() if book.id in collection else 0,
@@ -536,7 +556,9 @@ def tracker_catalog_book_detail(request, book_id):
                 'author': book.author,
                 'publisher': book.publisher,
                 'description': book.description,
-                'cover_preview': book.cover_preview.url if book.cover_preview else '',
+                'cover_small': variant_url(
+                    book.cover or book.cover_original, 'small', book.updated_at
+                ),
                 'pages': book.total_pages_count,
                 'spreads': book.spreads_count,
             },
@@ -999,6 +1021,7 @@ def tracker_personal_book_create(request):
         return JsonResponse({'error': error}, status=400)
     if cover_original and (error := validate_image_upload(cover_original)):
         return JsonResponse({'error': error}, status=400)
+    cover_original = cover_original or (clone_image_upload(cover) if cover else None)
     try:
         payload['pages'] = order_personal_pages(payload.get('pages', []))
         pages = validate_personal_pages(
@@ -1010,7 +1033,7 @@ def tracker_personal_book_create(request):
                 title=title,
                 report_icon=emoji,
                 cover=cover,
-                cover_original=cover_original or cover,
+                cover_original=cover_original,
                 is_published=False,
             )
             ColoringPage.objects.bulk_create([ColoringPage(book=book, **page) for page in pages])
@@ -1072,10 +1095,7 @@ def tracker_personal_book(request, user_book_id):
                 update_fields.extend(('cover', 'cover_original'))
             elif cover:
                 book.cover = cover
-                # Keep the uncropped source when a legacy client sends only
-                # the processed cover. New editor uploads still replace it
-                # explicitly through cover_original.
-                book.cover_original = cover_original or book.cover_original or cover
+                book.cover_original = cover_original or clone_image_upload(cover)
                 update_fields.extend(('cover', 'cover_original'))
             book.save(update_fields=(*update_fields, 'updated_at'))
             user_book.book = book
@@ -1188,11 +1208,16 @@ def tracker_book_detail(request, user_book_id):
             'hide_in_report': works_by_page[page.id].hide_in_report
             if page.id in works_by_page
             else False,
-            'photo': media_url(
-                request, photos_by_page[page.id].image, photos_by_page[page.id].updated_at
+            'photo': variant_url(
+                photos_by_page[page.id].image or photos_by_page[page.id].original_image,
+                'small', photos_by_page[page.id].updated_at,
             )
             if page.id in photos_by_page
             else '',
+            'photo_large': variant_url(
+                photos_by_page[page.id].original_image or photos_by_page[page.id].image,
+                'large', photos_by_page[page.id].updated_at,
+            ) if page.id in photos_by_page else '',
             'photo_source': media_url(
                 request,
                 photos_by_page[page.id].original_image or photos_by_page[page.id].image,
@@ -1200,11 +1225,16 @@ def tracker_book_detail(request, user_book_id):
             )
             if page.id in photos_by_page
             else '',
-            'color_code': media_url(
-                request, color_codes_by_page[page.id].image, color_codes_by_page[page.id].updated_at
+            'color_code': variant_url(
+                color_codes_by_page[page.id].image or color_codes_by_page[page.id].original_image,
+                'small', color_codes_by_page[page.id].updated_at,
             )
             if page.id in color_codes_by_page
             else '',
+            'color_code_large': variant_url(
+                color_codes_by_page[page.id].original_image or color_codes_by_page[page.id].image,
+                'large', color_codes_by_page[page.id].updated_at,
+            ) if page.id in color_codes_by_page else '',
             'color_code_source': media_url(
                 request,
                 color_codes_by_page[page.id].original_image or color_codes_by_page[page.id].image,
@@ -1246,16 +1276,21 @@ def tracker_work(request, user_book_id, page_id):
             return JsonResponse({'error': error}, status=400)
         page_photo, _ = ColoringPagePhoto.objects.get_or_create(user_book=user_book, page=page)
         page_photo.image = photo
-        page_photo.original_image = source_photo or photo
+        page_photo.original_image = source_photo or clone_image_upload(photo)
         page_photo.save()
     page_photo = ColoringPagePhoto.objects.filter(user_book=user_book, page=page).first()
     return JsonResponse(
         {
             'id': work.id,
             'hide_in_report': work.hide_in_report,
-            'photo': media_url(request, page_photo.image, page_photo.updated_at)
+            'photo': variant_url(
+                page_photo.image or page_photo.original_image, 'small', page_photo.updated_at
+            )
             if page_photo
             else '',
+            'photo_large': variant_url(
+                page_photo.original_image or page_photo.image, 'large', page_photo.updated_at
+            ) if page_photo else '',
             'photo_source': media_url(
                 request,
                 page_photo.original_image or page_photo.image,
@@ -1329,19 +1364,24 @@ def tracker_color_code(request, user_book_id, page_id):
         return JsonResponse({'error': error}, status=400)
     if color_code:
         color_code.image = image
-        color_code.original_image = source_image or image
+        color_code.original_image = source_image or clone_image_upload(image)
         color_code.save(update_fields=('image', 'original_image', 'updated_at'))
     else:
         color_code = ColoringColorCode.objects.create(
             user_book=user_book,
             page=page,
             image=image,
-            original_image=source_image or image,
+            original_image=source_image or clone_image_upload(image),
         )
     return JsonResponse(
         {
             'id': color_code.id,
-            'image': media_url(request, color_code.image, color_code.updated_at),
+            'image': variant_url(
+                color_code.image or color_code.original_image, 'small', color_code.updated_at
+            ),
+            'image_large': variant_url(
+                color_code.original_image or color_code.image, 'large', color_code.updated_at
+            ),
             'image_source': media_url(
                 request,
                 color_code.original_image or color_code.image,
@@ -1910,7 +1950,10 @@ def tracker_month_report(request):
         .order_by('-completed_at', '-created_at')
     )
     photo_urls = {
-        (photo.user_book_id, photo.page_id): media_url(request, photo.image, photo.updated_at)
+        (photo.user_book_id, photo.page_id): {
+            'small': variant_url(photo.image or photo.original_image, 'small', photo.updated_at),
+            'large': variant_url(photo.original_image or photo.image, 'large', photo.updated_at),
+        }
         for photo in ColoringPagePhoto.objects.filter(user_book__in=user_books(request))
     }
     daily, books, entries_by_day = defaultdict(int), defaultdict(int), defaultdict(list)
@@ -1921,7 +1964,8 @@ def tracker_month_report(request):
             {
                 'book': work.user_book.book.title,
                 'page': work.page.label,
-                'photo': photo_urls.get((work.user_book_id, work.page_id), ''),
+                'photo': photo_urls.get((work.user_book_id, work.page_id), {}).get('small', ''),
+                'photo_large': photo_urls.get((work.user_book_id, work.page_id), {}).get('large', ''),
                 'icon': work.user_book.book.report_icon,
             }
         )

@@ -88,6 +88,7 @@ def _load_django_secret_key():
 
 SECRET_KEY = _load_django_secret_key()
 
+
 def _load_runtime_setting_value(key):
     database = DATABASES['default']
     try:
@@ -113,6 +114,18 @@ def _load_runtime_setting_value(key):
     if row is None:
         return ''
     return row[1] if ENVIRONMENT == 'DEV' else row[0]
+
+
+SENTRY_DSN = _load_runtime_setting_value('SENTRY_DSN').strip()
+SENTRY_TRACES_SAMPLE_RATE = _load_runtime_setting_value('SENTRY_TRACES_SAMPLE_RATE').strip()
+if SENTRY_DSN:
+    import sentry_sdk
+
+    sentry_sdk.init(
+        dsn=SENTRY_DSN,
+        traces_sample_rate=float(SENTRY_TRACES_SAMPLE_RATE or '0.05'),
+        send_default_pii=False,
+    )
 
 
 csrf_origins_env = _load_runtime_setting_value('DJANGO_CSRF_TRUSTED_ORIGINS')
@@ -191,6 +204,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'app.tasks.retry_pending_donation_notifications',
         'schedule': 300.0,
     },
+    'retry-missing-image-variants': {
+        'task': 'app.tasks.schedule_missing_image_variants',
+        'schedule': 900.0,
+    },
 }
 
 TELEGRAM_BACKUP_CHAT_ID = backup_constants.TELEGRAM_BACKUP_CHAT_ID
@@ -211,6 +228,8 @@ STORAGES = {
 }
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'data' / 'media'
+DERIVED_MEDIA_ROOT = BASE_DIR / 'data' / 'derived-media'
+DERIVED_MEDIA_URL = '/derived-media/'
 DJANGO_VITE = {
     'default': {
         'dev_mode': DEBUG,
