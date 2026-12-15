@@ -120,7 +120,7 @@ async def successful_payment(message: Message):
 async def start(message: Message):
     app_url = (await sync_to_async(get_runtime_setting)('TELEGRAM_WEBAPP_URL')).rstrip('/')
     if not app_url:
-        await message.answer('Укажите TELEGRAM_WEBAPP_URL в .env, чтобы открыть трекер.')
+        await message.answer('Укажите TELEGRAM_WEBAPP_URL в Runtime settings, чтобы открыть трекер.')
         return
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[

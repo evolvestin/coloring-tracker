@@ -70,8 +70,10 @@ Vite, Celery и бота. Reverse proxy и туннелирование не и�
   Telegram `/backup` запускается только если нет Django-пользователей и настроек.
   Первичный superuser не создаётся из конфигурации.
 - Для Telegram-бекапа `TELEGRAM_BACKUP_ENABLED` и основной
-  `TELEGRAM_BOT_TOKEN` задаются в Runtime settings, `TELEGRAM_API_ID` и
-  `TELEGRAM_API_HASH` — в `.env`.
+  `TELEGRAM_BOT_TOKEN` берутся из Runtime settings. Копия `TELEGRAM_BOT_TOKEN`
+  в `.env` нужна только для получения file_id из `/backup`, если база пуста;
+  `TELEGRAM_API_ID` и `TELEGRAM_API_HASH` нужны локальному Bot API для больших
+  backup-файлов.
   ID канала и стабильные параметры протокола хранятся в
   `coloring_tracker/backup_constants.py`.
 - После изменения моделей выполняйте `python manage.py makemigrations app`.
