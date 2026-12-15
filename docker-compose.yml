@@ -12,6 +12,9 @@ services:
     restart: unless-stopped
     shm_size: 256mb
     env_file: .env
+    environment:
+      POSTGRES_DB: coloring
+      POSTGRES_USER: user
     command: postgres -c max_connections=100 -c shared_buffers=256MB
     volumes:
       - pgdata:/var/lib/postgresql/data
