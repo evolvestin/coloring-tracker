@@ -95,4 +95,4 @@ def build_variants(source, sizes):
                 outputs[size] = ContentFile(output.getvalue())
     finally:
         source.close()
-    return outputs\n
+    return outputs
