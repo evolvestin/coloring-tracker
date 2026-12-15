@@ -3,7 +3,6 @@ from django.db import migrations
 
 STATIC_RUNTIME_SETTING_KEYS = (
     'DJANGO_CSRF_TRUSTED_ORIGINS',
-    'DJANGO_SECRET_KEY',
     'POSTGRES_DB',
     'POSTGRES_HOST',
     'POSTGRES_PASSWORD',

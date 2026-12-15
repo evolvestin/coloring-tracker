@@ -1,4 +1,6 @@
 import os
+import secrets
+import sys
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -8,12 +10,74 @@ from coloring_tracker import backup_constants
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / '.env')
-SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'unsafe-development-key')
 ENVIRONMENT = os.getenv('ENVIRONMENT', 'DEV').strip().upper()
 if ENVIRONMENT not in {'DEV', 'PROD'}:
     raise ImproperlyConfigured('ENVIRONMENT must be DEV or PROD')
 DEBUG = ENVIRONMENT == 'DEV'
 ALLOWED_HOSTS = ['*']
+
+DATABASES = {
+    'default': {
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': os.getenv('POSTGRES_DB', 'coloring_tracker'),
+        'USER': os.getenv('POSTGRES_USER', 'postgres'),
+        'PASSWORD': os.getenv('POSTGRES_PASSWORD', 'postgres'),
+        'HOST': os.getenv('POSTGRES_HOST', 'localhost'),
+        'PORT': os.getenv('POSTGRES_PORT', '5432'),
+    }
+}
+
+
+def _load_django_secret_key():
+    database = DATABASES['default']
+    try:
+        import psycopg
+
+        with psycopg.connect(
+            dbname=database['NAME'],
+            user=database['USER'],
+            password=database['PASSWORD'],
+            host=database['HOST'],
+            port=database['PORT'],
+            connect_timeout=3,
+        ) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'SELECT production_value, development_value '
+                    'FROM app_runtimesetting WHERE key = %s',
+                    ('DJANGO_SECRET_KEY',),
+                )
+                row = cursor.fetchone()
+    except Exception as error:
+        row = None
+        lookup_error = error
+    else:
+        lookup_error = None
+
+    if row:
+        value = row[1] if ENVIRONMENT == 'DEV' else row[0]
+        if value:
+            return value
+
+    # Migrations and the empty-database restore run before the RuntimeSetting
+    # row exists. They get an ephemeral key; serving processes require the DB row.
+    is_setup_command = (
+        Path(sys.argv[0]).name == 'manage.py'
+        and len(sys.argv) > 1
+        and sys.argv[1] in {'migrate', 'restoredb'}
+    )
+    if is_setup_command:
+        return secrets.token_urlsafe(64)
+    if lookup_error is not None:
+        raise ImproperlyConfigured(
+            'Cannot read DJANGO_SECRET_KEY from RuntimeSetting; the database must be available.'
+        ) from lookup_error
+    raise ImproperlyConfigured(
+        'DJANGO_SECRET_KEY is missing from RuntimeSetting for the active environment.'
+    )
+
+
+SECRET_KEY = _load_django_secret_key()
 
 csrf_origins_env = os.getenv('DJANGO_CSRF_TRUSTED_ORIGINS', '')
 CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in csrf_origins_env.split(',') if origin.strip()]
@@ -62,16 +126,6 @@ TEMPLATES = [
 ]
 WSGI_APPLICATION = 'coloring_tracker.wsgi.application'
 ASGI_APPLICATION = 'coloring_tracker.asgi.application'
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('POSTGRES_DB', 'coloring_tracker'),
-        'USER': os.getenv('POSTGRES_USER', 'postgres'),
-        'PASSWORD': os.getenv('POSTGRES_PASSWORD', 'postgres'),
-        'HOST': os.getenv('POSTGRES_HOST', 'localhost'),
-        'PORT': os.getenv('POSTGRES_PORT', '5432'),
-    }
-}
 CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', 'redis://localhost:6379/0')
 REDIS_CACHE_URL = os.getenv('REDIS_CACHE_URL', CELERY_BROKER_URL)
 CACHES = {

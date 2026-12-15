@@ -73,6 +73,8 @@ Vite, Celery и бота. Reverse proxy и туннелирование не и�
   совпадающие с code defaults, и инфраструктурные переменные `.env` в таблицу не
   копируются. Пустое значение окружения означает code default и не наследуется
   из другого окружения.
+- Django signing key хранится как секретный `RuntimeSetting` `DJANGO_SECRET_KEY`;
+  у serving-процессов нет статического или env-default для этого ключа.
 - Для Telegram-бекапа `TELEGRAM_BACKUP_ENABLED` и основной
   `TELEGRAM_BOT_TOKEN` берутся из Runtime settings. Копия `TELEGRAM_BOT_TOKEN`
   в `.env` нужна только для получения file_id из `/backup`, если база пуста;
