@@ -35,14 +35,19 @@ class UserActivityLogMiddleware:
         try:
             from app.models import LogEntry
 
+            user = getattr(request, 'tracker_user', None)
             LogEntry.objects.create(
-                user=getattr(request, 'tracker_user', None),
+                user=user,
                 event_type=event_type,
                 action=action[:255],
                 method=request.method[:10],
                 status_code=response.status_code,
                 duration_ms=max(0, round((time.perf_counter() - started_at) * 1000)),
             )
+            if user and path.startswith('/api/tracker/'):
+                from app.health_telemetry import record_user_activity
+
+                record_user_activity(user)
         except Exception:
             # Activity logging must not turn a successful user request into an error.
             logger.exception('Could not persist WebApp activity log entry.')

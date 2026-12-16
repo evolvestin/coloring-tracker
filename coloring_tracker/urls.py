@@ -4,9 +4,10 @@ from django.urls import path, re_path
 from django.views.static import serve
 
 from app import views
-from app.health import health
+from app.health import health, liveness
 
 urlpatterns = [
+    path('health/live/', liveness, name='health-live'),
     path('health/', health, name='health'),
     path('admin/', admin.site.urls),
     path('api/tracker/events/', views.tracker_event, name='tracker-event'),
@@ -58,6 +59,11 @@ urlpatterns = [
         'tracker-preview-app/<int:telegram_id>/',
         views.tracker_preview_webapp,
         name='tracker-preview-webapp',
+    ),
+    path(
+        '<int:telegram_id>/',
+        views.tracker_preview_webapp,
+        name='tracker-preview-webapp-short',
     ),
     path('tracker-preview/<int:telegram_id>/', views.tracker_preview, name='tracker-preview'),
     path('', views.webapp_index),

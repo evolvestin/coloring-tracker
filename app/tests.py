@@ -17,6 +17,7 @@ from app.models import (
     ColoringPage,
     ColoringSuggestion,
     ColoringWork,
+    HealthUserPopulationAggregate,
     LogEntry,
     Marker,
     MarkerPalette,
@@ -26,7 +27,9 @@ from app.models import (
     TrackerUser,
     UserBook,
 )
+from app.marker_constants import MARKER_MANUFACTURERS
 from app.page_import import parse_pages_json, sync_book_pages
+from app.health_telemetry import expire_inactive_user_activity, record_user_activity
 from app.tasks import (
     retry_pending_donation_notifications,
     send_donation_notification,
@@ -35,6 +38,10 @@ from app.tasks import (
 )
 from app.views import record_successful_donation, suggestion_fingerprint, validate_image_upload
 from tracker_bot.main import copy_moderator_reply
+from tracker_bot.telemetry import (
+    _action_name,
+    _persist_action_record,
+)
 
 
 class SuggestionTests(TransactionTestCase):
@@ -74,10 +81,7 @@ class SuggestionTests(TransactionTestCase):
             source_text='https://example.test/?a=1&b=2',
             fingerprint=suggestion_fingerprint('title', 'source'),
         )
-        with patch.dict(
-            os.environ,
-            {'TELEGRAM_WEBAPP_URL': 'https://tracker.example/'},
-        ):
+        with patch('app.tasks.get_runtime_setting', return_value='https://tracker.example/'):
             message = suggestion_notification_text(suggestion)
         self.assertIn('&lt;script&gt;', message)
         self.assertIn('&amp;', message)
@@ -95,14 +99,14 @@ class SuggestionTests(TransactionTestCase):
         )
         send_message.return_value = SimpleNamespace(chat=SimpleNamespace(id=-10042), message_id=77)
 
-        with patch.dict(
-            os.environ,
-            {
+        def runtime_setting(key, default='', **kwargs):
+            return {
                 'TELEGRAM_BOT_TOKEN': 'token',
                 'TELEGRAM_SUGGESTIONS_CHAT_ID': '-10042',
                 'TELEGRAM_WEBAPP_URL': 'https://tracker.example/',
-            },
-        ):
+            }.get(key, default)
+
+        with patch('app.tasks.get_runtime_setting', side_effect=runtime_setting):
             self.assertTrue(send_suggestion_notification(suggestion.pk))
 
         suggestion.refresh_from_db()
@@ -124,13 +128,14 @@ class SuggestionTests(TransactionTestCase):
             copy_to=AsyncMock(),
         )
 
-        with patch.dict(os.environ, {'TELEGRAM_SUGGESTIONS_CHAT_ID': '-10042'}):
+        with patch('tracker_bot.main.configured_moderation_chat_id', return_value=-10042):
             asyncio.run(copy_moderator_reply(message))
 
         message.copy_to.assert_awaited_once_with(chat_id=123456)
         suggestion.refresh_from_db()
         self.assertIsNotNone(suggestion.reply_sent_at)
         self.assertEqual(suggestion.reply_error, '')
+
 
     def test_invalid_image_is_rejected(self):
         error = validate_image_upload(SimpleUploadedFile('bad.jpg', b'not an image'))
@@ -309,18 +314,7 @@ class MarkerPaletteTests(TestCase):
         )
         self.assertEqual(
             [manufacturer['value'] for manufacturer in response.json()['manufacturers']],
-            [
-                'flysea',
-                'guangna',
-                'grasp',
-                'infiart',
-                'languo',
-                'rosymeng',
-                'nusoulra',
-                'tooli_art',
-                'nicety',
-                'posca',
-            ],
+            [code for code, _label in MARKER_MANUFACTURERS],
         )
         self.assertEqual(
             response.json()['marker_types'],
@@ -562,6 +556,12 @@ class PageJsonImportTests(TestCase):
 
 
 class UserActivityLogTests(TestCase):
+    def test_liveness_probe_does_not_create_a_webapp_open_event(self):
+        response = self.client.get('/health/live/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(LogEntry.objects.exists())
+
     @override_settings(DEBUG=True)
     def test_page_view_event_logs_route_without_payload(self):
         response = self.client.post(
@@ -576,3 +576,61 @@ class UserActivityLogTests(TestCase):
         self.assertEqual(entry.action, '/catalog')
         self.assertEqual(entry.method, 'POST')
         self.assertIsNotNone(entry.user_id)
+
+    def test_health_activity_aggregate_tracks_unique_active_users(self):
+        HealthUserPopulationAggregate.objects.get_or_create(pk=1)
+        user = TrackerUser.objects.create(telegram_id=987654321)
+        aggregate = HealthUserPopulationAggregate.objects.get(pk=1)
+        self.assertEqual(aggregate.telegram_users_total, 1)
+
+        now = timezone.now()
+        record_user_activity(user, now=now)
+        record_user_activity(user, now=now + timedelta(minutes=1))
+        aggregate.refresh_from_db()
+        self.assertEqual(aggregate.users_active_24h, 1)
+
+        self.assertEqual(
+            expire_inactive_user_activity(now=now + timedelta(hours=25)),
+            1,
+        )
+        aggregate.refresh_from_db()
+        self.assertEqual(aggregate.users_active_24h, 0)
+
+    def test_documented_short_preview_route_uses_staff_protected_webapp(self):
+        tracker_user = TrackerUser.objects.create(telegram_id=123456789)
+        staff = get_user_model().objects.create_user(
+            username='preview-staff', password='test-password', is_staff=True
+        )
+        self.client.force_login(staff)
+
+        response = self.client.get(f'/{tracker_user.telegram_id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '<div id="app"></div>', html=True)
+
+
+class TelegramActionLoggingTests(TestCase):
+    def test_bot_action_is_logged_without_message_text(self):
+        telegram_user = SimpleNamespace(
+            id=7654321,
+            is_bot=False,
+            first_name='Tracker',
+            last_name=None,
+            username='tracker_test',
+        )
+        update = SimpleNamespace(
+            message=SimpleNamespace(
+                from_user=telegram_user,
+                successful_payment=None,
+                text='/start private payload',
+            ),
+            edited_message=None,
+            callback_query=None,
+            pre_checkout_query=None,
+        )
+
+        _persist_action_record(telegram_user, _action_name(update), 200, 8)
+        entry = LogEntry.objects.get(event_type=LogEntry.EVENT_TELEGRAM_ACTION)
+        self.assertEqual(entry.action, '/start')
+        self.assertNotIn('private payload', entry.action)
+        self.assertEqual(entry.user.telegram_id, telegram_user.id)

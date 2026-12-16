@@ -23,6 +23,8 @@ from app.models import (
     MarkerPalette,
     MarkerPaletteItem,
     MarkerSet,
+    PostgresLoadSample,
+    PostgresQuerySample,
     ReferencePagePalette,
     RandomizerRun,
     RuntimeSetting,
@@ -610,6 +612,49 @@ class LogEntryAdmin(admin.ModelAdmin):
     )
     date_hierarchy = 'created_at'
     ordering = ('-created_at',)
+    list_per_page = 50
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PostgresLoadSample)
+class PostgresLoadSampleAdmin(admin.ModelAdmin):
+    list_display = ('sampled_at',)
+    readonly_fields = ('sampled_at', 'metrics')
+    ordering = ('-sampled_at',)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(PostgresQuerySample)
+class PostgresQuerySampleAdmin(admin.ModelAdmin):
+    list_display = ('sampled_at', 'database_name', 'query_id', 'calls', 'execution_time_ms')
+    readonly_fields = (
+        'sampled_at',
+        'database_name',
+        'user_name',
+        'query_id',
+        'is_toplevel',
+        'query',
+        'calls',
+        'execution_time_ms',
+        'rows',
+        'shared_blks_hit',
+        'shared_blks_read',
+        'temp_blks_read',
+        'temp_blks_written',
+        'wal_bytes',
+    )
+    search_fields = ('query', 'query_id')
+    ordering = ('-sampled_at',)
     list_per_page = 50
 
     def has_add_permission(self, request):

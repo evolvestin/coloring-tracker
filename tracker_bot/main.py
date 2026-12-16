@@ -2,6 +2,8 @@ import asyncio
 import html
 import logging
 import os
+from functools import wraps
+from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import BaseFilter, Command, CommandStart
@@ -21,6 +23,8 @@ import django
 django.setup()
 
 from django.utils import timezone  # noqa: E402
+from django.conf import settings  # noqa: E402
+from django.db import connections  # noqa: E402
 
 from app.models import ColoringSuggestion, TelegramBackup  # noqa: E402
 from app.runtime_settings import get_runtime_setting  # noqa: E402
@@ -31,19 +35,39 @@ from app.telegram_backup import (  # noqa: E402
 )
 from coloring_tracker.backup_constants import TELEGRAM_BACKUP_ADMIN_IDS  # noqa: E402
 from app.views import record_successful_donation, validate_donation_pre_checkout  # noqa: E402
+from tracker_bot.telemetry import (  # noqa: E402
+    TelegramActionLoggingMiddleware,
+    TelegramPollingErrorHandler,
+)
 
 
 def configured_moderation_chat_id():
     return get_runtime_setting('TELEGRAM_SUGGESTIONS_CHAT_ID', None)
 
 
+def database_sync_to_async(function):
+    """Run sync Django work off-loop and close thread-local DB connections."""
+    @wraps(function)
+    async def run(*args, **kwargs):
+        def call():
+            connections.close_all()
+            try:
+                return function(*args, **kwargs)
+            finally:
+                connections.close_all()
+
+        return await sync_to_async(call)()
+
+    return run
+
+
 class ModerationReplyFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
-        chat_id = await sync_to_async(configured_moderation_chat_id)()
+        chat_id = await database_sync_to_async(configured_moderation_chat_id)()
         return bool(message.reply_to_message and message.chat.id == chat_id)
 
 
-@sync_to_async
+@database_sync_to_async
 def suggestion_for_reply(chat_id, message_id):
     return (
         ColoringSuggestion.objects.select_related('user')
@@ -52,14 +76,14 @@ def suggestion_for_reply(chat_id, message_id):
     )
 
 
-@sync_to_async
+@database_sync_to_async
 def mark_reply_sent(suggestion_id):
     ColoringSuggestion.objects.filter(pk=suggestion_id).update(
         reply_sent_at=timezone.now(), reply_error='', updated_at=timezone.now()
     )
 
 
-@sync_to_async
+@database_sync_to_async
 def mark_reply_error(suggestion_id, error):
     ColoringSuggestion.objects.filter(pk=suggestion_id).update(
         reply_error=str(error)[:4000], updated_at=timezone.now()
@@ -67,7 +91,7 @@ def mark_reply_error(suggestion_id, error):
 
 
 async def copy_moderator_reply(message: Message):
-    moderation_chat_id = await sync_to_async(configured_moderation_chat_id)()
+    moderation_chat_id = await database_sync_to_async(configured_moderation_chat_id)()
     reply_to = message.reply_to_message
     if not moderation_chat_id or not reply_to or message.chat.id != moderation_chat_id:
         return
@@ -90,7 +114,7 @@ async def copy_moderator_reply(message: Message):
     await mark_reply_sent(suggestion.pk)
 
 
-@sync_to_async
+@database_sync_to_async
 def check_pre_checkout(payload, telegram_id, currency, total_amount):
     return validate_donation_pre_checkout(payload, telegram_id, currency, total_amount)
 
@@ -103,7 +127,7 @@ async def pre_checkout(query):
     await query.answer(ok=ok, error_message=error or None)
 
 
-@sync_to_async
+@database_sync_to_async
 def save_successful_payment(payload, telegram_id, payment):
     return record_successful_donation(payload, telegram_id, payment)
 
@@ -118,7 +142,7 @@ async def successful_payment(message: Message):
 
 
 async def start(message: Message):
-    app_url = (await sync_to_async(get_runtime_setting)('TELEGRAM_WEBAPP_URL')).rstrip('/')
+    app_url = (await database_sync_to_async(get_runtime_setting)('TELEGRAM_WEBAPP_URL')).rstrip('/')
     if not app_url:
         await message.answer('Укажите TELEGRAM_WEBAPP_URL в Runtime settings, чтобы открыть трекер.')
         return
@@ -130,17 +154,17 @@ async def start(message: Message):
     await message.answer('Добро пожаловать в трекер раскрасок!', reply_markup=keyboard)
 
 
-@sync_to_async
+@database_sync_to_async
 def latest_backup():
     return TelegramBackup.objects.filter(status=TelegramBackup.Status.UPLOADED).first()
 
 
-@sync_to_async
+@database_sync_to_async
 def read_backup_command_file_id(admin_id):
     return TelegramBotApi().get_backup_command_file_id(admin_id)
 
 
-@sync_to_async
+@database_sync_to_async
 def read_backup_metadata(file_id):
     return read_backup_manifest_metadata(file_id)
 
@@ -188,10 +212,12 @@ async def show_backup(message: Message):
 
 
 async def main():
-    token = await sync_to_async(get_runtime_setting)('TELEGRAM_BOT_TOKEN')
+    token = await database_sync_to_async(get_runtime_setting)('TELEGRAM_BOT_TOKEN')
     if not token:
         raise RuntimeError('TELEGRAM_BOT_TOKEN is required for the bot service.')
+    logging.getLogger('aiogram.dispatcher').addHandler(TelegramPollingErrorHandler())
     dispatcher = Dispatcher()
+    dispatcher.update.outer_middleware(TelegramActionLoggingMiddleware())
     dispatcher.message.register(copy_moderator_reply, ModerationReplyFilter())
     dispatcher.pre_checkout_query.register(pre_checkout)
     dispatcher.message.register(successful_payment, F.successful_payment)
@@ -210,7 +236,22 @@ async def main():
                         'Could not sync /backup command for Telegram admin %s', admin_id
                     )
         dispatcher.message.register(show_backup, Command('backup'))
-        await dispatcher.start_polling(bot)
+        async def update_heartbeat():
+            heartbeat = Path(settings.BASE_DIR) / 'data' / 'heartbeat_bot'
+            heartbeat.parent.mkdir(parents=True, exist_ok=True)
+            while True:
+                heartbeat.touch()
+                await asyncio.sleep(20)
+
+        heartbeat_task = asyncio.create_task(update_heartbeat())
+        try:
+            await dispatcher.start_polling(bot)
+        finally:
+            heartbeat_task.cancel()
+            try:
+                await heartbeat_task
+            except asyncio.CancelledError:
+                pass
 
 
 if __name__ == '__main__':

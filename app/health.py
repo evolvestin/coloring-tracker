@@ -1,9 +1,11 @@
 """Public, cached operational and data-integrity report for the tracker."""
 
+import os
 import shutil
 import time
 from datetime import datetime, timedelta, timezone as datetime_timezone
 
+import requests
 from coloring_tracker.celery import celery_app
 from django.conf import settings
 from django.core.cache import cache
@@ -21,8 +23,11 @@ from app.models import (
     ColoringPagePhoto,
     ColoringSuggestion,
     ColoringWork,
+    HealthUserPopulationAggregate,
     LogEntry,
     MarkerPalette,
+    PostgresLoadSample,
+    PostgresQuerySample,
     RandomizerRun,
     StarDonation,
     TrackerUser,
@@ -30,14 +35,17 @@ from app.models import (
 )
 
 
-HEALTH_CACHE_KEY = 'tracker_health_report_v1'
+HEALTH_CACHE_KEY = 'tracker_health_report_v4'
 HEALTH_LOCK_KEY = f'{HEALTH_CACHE_KEY}:refresh_lock'
 HEALTH_CACHE_TTL_SECONDS = 20 * 60
 HEALTH_CACHE_RETENTION_SECONDS = 24 * 60 * 60
 HEALTH_REFRESH_LOCK_SECONDS = 10 * 60
-HEALTH_REFRESH_WAIT_SECONDS = 0.25
+HEALTH_REFRESH_WAIT_SECONDS = 6
 DATA_CHECK_TIMEOUT_MS = 700
 BEAT_STALE_SECONDS = 10 * 60
+BOT_HEARTBEAT_STALE_SECONDS = 2 * 60
+BOT_POLL_ERROR_STALE_SECONDS = 2 * 60
+TELEMETRY_STALE_SECONDS = 30 * 60
 LOW_STORAGE_PERCENT = 5
 
 
@@ -45,12 +53,36 @@ def _check_database():
     started_at = time.perf_counter()
     try:
         with connection.cursor() as cursor:
-            cursor.execute('SELECT 1')
-            cursor.fetchone()
+            cursor.execute(
+                """
+                SELECT pg_database_size(current_database()),
+                       (SELECT setting::integer FROM pg_settings WHERE name = 'max_connections'),
+                       (SELECT count(*) FROM pg_stat_activity
+                         WHERE datname = current_database() AND state = 'active'),
+                       (SELECT count(*) FROM pg_stat_activity
+                         WHERE datname = current_database() AND state = 'idle'),
+                       (SELECT count(*) FROM pg_stat_activity
+                         WHERE datname = current_database() AND state = 'active'
+                           AND wait_event IS NOT NULL)
+                """
+            )
+            db_size, max_connections, active, idle, waiting = cursor.fetchone()
         status = 'ok'
-    except Exception:
+        details = {
+            'database_size_bytes': db_size,
+            'max_connections': max_connections,
+            'active_connections': active,
+            'idle_connections': idle,
+            'active_waiting_connections': waiting,
+        }
+    except Exception as error:
         status = 'error'
-    return {'status': status, 'response_ms': round((time.perf_counter() - started_at) * 1000)}
+        details = {'error_type': type(error).__name__}
+    return {
+        **details,
+        'status': status,
+        'response_ms': round((time.perf_counter() - started_at) * 1000),
+    }
 
 
 def _check_redis():
@@ -63,16 +95,31 @@ def _check_redis():
             socket_timeout=0.5,
         )
         client.ping()
+        info = client.info()
         status = 'ok'
-    except Exception:
+        details = {
+            'connected_clients': info.get('connected_clients'),
+            'blocked_clients': info.get('blocked_clients'),
+            'used_memory_bytes': info.get('used_memory'),
+            'ops_per_second': info.get('instantaneous_ops_per_sec'),
+            'keyspace_hits': info.get('keyspace_hits'),
+            'keyspace_misses': info.get('keyspace_misses'),
+            'celery_queue_depth': client.llen('celery'),
+        }
+    except Exception as error:
         status = 'error'
+        details = {'error_type': type(error).__name__}
     finally:
         if client is not None:
             try:
                 client.close()
             except Exception:
                 pass
-    return {'status': status, 'response_ms': round((time.perf_counter() - started_at) * 1000)}
+    return {
+        **details,
+        'status': status,
+        'response_ms': round((time.perf_counter() - started_at) * 1000),
+    }
 
 
 def _check_celery_workers(redis_available):
@@ -119,6 +166,85 @@ def _check_storage():
         }
     except OSError:
         return {'status': 'error'}
+
+
+def _check_webapp_assets():
+    if settings.DEBUG:
+        entrypoint = settings.BASE_DIR / 'frontend_webapp' / 'src' / 'main.js'
+    else:
+        entrypoint = settings.BASE_DIR / 'frontend_webapp' / 'dist' / 'manifest.json'
+    available = entrypoint.is_file()
+    return {
+        'status': 'ok' if available else 'error',
+        'mode': 'vite_dev' if settings.DEBUG else 'vite_manifest',
+        'entrypoint_available': available,
+    }
+
+
+def _check_bot_heartbeat(now):
+    heartbeat_path = settings.BASE_DIR / 'data' / 'heartbeat_bot'
+    error_path = settings.BASE_DIR / 'data' / 'heartbeat_bot_poll_error'
+    try:
+        modified_at = datetime.fromtimestamp(
+            heartbeat_path.stat().st_mtime,
+            tz=datetime_timezone.utc,
+        )
+        age_seconds = max(0, round((now - modified_at).total_seconds()))
+        status = 'ok' if age_seconds <= BOT_HEARTBEAT_STALE_SECONDS else 'warning'
+        details = {
+            'last_action_at': modified_at.isoformat(),
+            'age_seconds': age_seconds,
+        }
+        try:
+            error_at = datetime.fromtimestamp(
+                error_path.stat().st_mtime,
+                tz=datetime_timezone.utc,
+            )
+            error_age = max(0, round((now - error_at).total_seconds()))
+            details['last_poll_error_at'] = error_at.isoformat()
+            details['poll_error_age_seconds'] = error_age
+            if error_age <= BOT_POLL_ERROR_STALE_SECONDS:
+                status = 'error'
+        except OSError:
+            details['last_poll_error_at'] = None
+        return {'status': status, **details}
+    except OSError:
+        return {'status': 'warning', 'last_action_at': None, 'age_seconds': None}
+
+
+def _check_health_monitor(now):
+    marker = settings.BASE_DIR / 'data' / 'heartbeat_health_monitor'
+    try:
+        age_seconds = max(0, round(now.timestamp() - marker.stat().st_mtime))
+    except OSError:
+        return {'status': 'error', 'detail': 'Health monitor heartbeat is missing.'}
+    return {'status': 'error' if age_seconds > 180 else 'ok', 'age_seconds': age_seconds}
+
+
+def _check_telegram_bot_api():
+    """Check the private backup Bot API without exposing its separate token."""
+    started_at = time.perf_counter()
+    try:
+        token = os.getenv('TELEGRAM_BACKUP_TOKEN', '').strip()
+        if not token:
+            return {'status': 'warning', 'configured': False, 'response_ms': 0}
+        response = requests.post(
+            f'{settings.TELEGRAM_BACKUP_API_BASE_URL}/bot{token}/getMe',
+            timeout=(0.5, 1.0),
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get('ok') is not True:
+            raise RuntimeError('Telegram Bot API returned an unsuccessful response.')
+        status = 'ok'
+    except Exception as error:
+        status = 'error'
+        error_type = type(error).__name__
+    return {
+        'status': status,
+        'response_ms': round((time.perf_counter() - started_at) * 1000),
+        **({'error_type': error_type} if status == 'error' else {}),
+    }
 
 
 def _collect_data_metrics():
@@ -213,6 +339,10 @@ def _collect_health_report():
     }
     checks['celery_workers'] = _check_celery_workers(checks['redis']['status'] == 'ok')
     checks['celery_beat'] = _check_celery_beat(now)
+    checks['telegram_bot'] = _check_bot_heartbeat(now)
+    checks['health_monitor'] = _check_health_monitor(now)
+    checks['telegram_bot_api'] = _check_telegram_bot_api()
+    checks['webapp_assets'] = _check_webapp_assets()
     checks['storage'] = _check_storage()
 
     if checks['database']['status'] != 'ok' or checks['redis']['status'] != 'ok':
@@ -222,11 +352,77 @@ def _collect_health_report():
             data_metrics = _collect_data_metrics()
             log_window = LogEntry.objects.filter(created_at__gte=now - timedelta(hours=24))
             data_metrics['activity_24h'] = log_window.aggregate(
-                requests=Count('id'),
+                requests=Count('id', filter=Q(event_type=LogEntry.EVENT_API_REQUEST)),
+                page_views=Count('id', filter=Q(event_type=LogEntry.EVENT_PAGE_VIEW)),
+                webapp_opens=Count('id', filter=Q(event_type=LogEntry.EVENT_WEBAPP_OPEN)),
+                telegram_actions=Count(
+                    'id', filter=Q(event_type=LogEntry.EVENT_TELEGRAM_ACTION)
+                ),
                 server_errors=Count('id', filter=Q(status_code__gte=500)),
             )
+            from app.health_telemetry import expire_inactive_user_activity
+
+            expire_inactive_user_activity(now=now)
+            population = HealthUserPopulationAggregate.objects.filter(pk=1).values(
+                'users_total',
+                'telegram_users_total',
+                'guest_users_total',
+                'users_active_24h',
+                'updated_at',
+            ).first()
+            data_metrics['user_counts'] = population or {'status': 'initializing'}
+            if population:
+                data_metrics['user_counts']['updated_at'] = population['updated_at'].isoformat()
+
+            latest_load = PostgresLoadSample.objects.order_by('-sampled_at').values(
+                'sampled_at', 'metrics'
+            ).first()
+            if latest_load:
+                load_age = max(0, round((now - latest_load['sampled_at']).total_seconds()))
+                data_metrics['workload_telemetry'] = {
+                    'status': 'warning' if load_age > TELEMETRY_STALE_SECONDS else 'ok',
+                    'sampled_at': latest_load['sampled_at'].isoformat(),
+                    'age_seconds': load_age,
+                    'metrics': latest_load['metrics'],
+                }
+                last_query_sample = PostgresQuerySample.objects.order_by('-sampled_at').values_list(
+                    'sampled_at', flat=True
+                ).first()
+                data_metrics['workload_telemetry']['last_query_sample_at'] = (
+                    last_query_sample.isoformat() if last_query_sample else None
+                )
+                if load_age > TELEMETRY_STALE_SECONDS:
+                    data_metrics['status'] = 'warning'
+            else:
+                data_metrics['workload_telemetry'] = {'status': 'initializing'}
             if data_metrics['activity_24h']['server_errors']:
                 data_metrics['status'] = 'warning'
+            data_metrics['last_actions'] = {
+                'user_action_at': (
+                    LogEntry.objects.order_by('-created_at')
+                    .values_list('created_at', flat=True)
+                    .first()
+                ),
+                'completed_work_at': (
+                    ColoringWork.objects.order_by('-created_at')
+                    .values_list('created_at', flat=True)
+                    .first()
+                ),
+                'suggestion_at': (
+                    ColoringSuggestion.objects.order_by('-created_at')
+                    .values_list('created_at', flat=True)
+                    .first()
+                ),
+                'donation_at': (
+                    StarDonation.objects.order_by('-created_at')
+                    .values_list('created_at', flat=True)
+                    .first()
+                ),
+            }
+            data_metrics['last_actions'] = {
+                name: value.isoformat() if value else None
+                for name, value in data_metrics['last_actions'].items()
+            }
         except Exception:
             data_metrics = {'status': 'warning', 'error': 'Data metrics unavailable.'}
 
@@ -284,6 +480,15 @@ def _uncached_response():
     report = _collect_health_report()
     report['cached_at'] = timezone.now().isoformat()
     return _response(report, cache_available=False)
+
+
+@require_GET
+def liveness(request):
+    """Minimal process check for Docker; full diagnostics use /health/."""
+    return JsonResponse(
+        {'status': 'ok'},
+        headers={'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow, noarchive'},
+    )
 
 
 @require_GET

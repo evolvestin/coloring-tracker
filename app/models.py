@@ -121,10 +121,12 @@ class LogEntry(models.Model):
     EVENT_API_REQUEST = 'api_request'
     EVENT_PAGE_VIEW = 'page_view'
     EVENT_WEBAPP_OPEN = 'webapp_open'
+    EVENT_TELEGRAM_ACTION = 'telegram_action'
     EVENT_CHOICES = (
         (EVENT_API_REQUEST, 'Запрос API'),
         (EVENT_PAGE_VIEW, 'Открытие раздела'),
         (EVENT_WEBAPP_OPEN, 'Открытие WebApp'),
+        (EVENT_TELEGRAM_ACTION, 'Действие в Telegram-боте'),
     )
 
     user = models.ForeignKey(
@@ -154,6 +156,93 @@ class LogEntry(models.Model):
 
     def __str__(self):
         return f'{self.created_at:%Y-%m-%d %H:%M:%S} · {self.action} · {self.status_code}'
+
+
+class HealthUserPopulationAggregate(models.Model):
+    """Small counters used by the fast operational health endpoint."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    users_total = models.PositiveBigIntegerField(default=0)
+    telegram_users_total = models.PositiveBigIntegerField(default=0)
+    guest_users_total = models.PositiveBigIntegerField(default=0)
+    users_active_24h = models.PositiveBigIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class HealthUserActivity(models.Model):
+    """One rolling activity row per tracker user, independent of request volume."""
+
+    user = models.OneToOneField(
+        TrackerUser,
+        on_delete=models.CASCADE,
+        primary_key=True,
+        related_name='health_activity',
+    )
+    last_seen_at = models.DateTimeField()
+    active_24h = models.BooleanField(default=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=('active_24h', 'last_seen_at'),
+                name='health_user_active_seen_idx',
+            ),
+        ]
+
+
+class PostgresQueryStatState(models.Model):
+    """Most recent pg_stat_statements counters for each normalized query."""
+
+    database_oid = models.BigIntegerField()
+    user_oid = models.BigIntegerField()
+    query_id = models.BigIntegerField()
+    is_toplevel = models.BooleanField(default=True)
+    query = models.TextField(blank=True)
+    counters = models.JSONField(default=dict)
+    observed_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=('database_oid', 'user_oid', 'query_id', 'is_toplevel'),
+                name='uniq_pg_query_stat_identity',
+            ),
+        ]
+
+
+class PostgresQuerySample(models.Model):
+    """Interval deltas from PostgreSQL's normalized statement counters."""
+
+    sampled_at = models.DateTimeField(db_index=True)
+    database_name = models.CharField(max_length=128)
+    user_name = models.CharField(max_length=128)
+    query_id = models.BigIntegerField()
+    is_toplevel = models.BooleanField(default=True)
+    query = models.TextField(blank=True)
+    calls = models.BigIntegerField(default=0)
+    execution_time_ms = models.FloatField(default=0)
+    rows = models.BigIntegerField(default=0)
+    shared_blks_hit = models.BigIntegerField(default=0)
+    shared_blks_read = models.BigIntegerField(default=0)
+    temp_blks_read = models.BigIntegerField(default=0)
+    temp_blks_written = models.BigIntegerField(default=0)
+    wal_bytes = models.BigIntegerField(default=0)
+
+    class Meta:
+        ordering = ('-sampled_at',)
+        indexes = [
+            models.Index(fields=('query_id', '-sampled_at'), name='pg_query_sample_query_idx'),
+        ]
+
+
+class PostgresLoadSample(models.Model):
+    """Periodic snapshot of PostgreSQL, Redis, and Celery queue load."""
+
+    sampled_at = models.DateTimeField(db_index=True)
+    metrics = models.JSONField(default=dict)
+
+    class Meta:
+        ordering = ('-sampled_at',)
 
 
 class ColoringBook(TimestampedModel):

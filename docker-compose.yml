@@ -119,7 +119,7 @@ services:
     ports:
       - "${WEB_PORT:-8022}:${WEB_PORT:-8022}"
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import os, urllib.request; request = urllib.request.Request('http://127.0.0.1:' + os.getenv('WEB_PORT', '8022') + '/', headers={'Connection': 'close'}); response = urllib.request.urlopen(request, timeout=5); response.close()\""]
+      test: ["CMD-SHELL", "python -c \"import os, urllib.request; request = urllib.request.Request('http://127.0.0.1:' + os.getenv('WEB_PORT', '8022') + '/health/live/', headers={'Connection': 'close'}); response = urllib.request.urlopen(request, timeout=5); response.close()\""]
       interval: 15s
       timeout: 10s
       retries: 5
@@ -171,6 +171,33 @@ services:
       redis:
         condition: service_healthy
 
+  health-monitor:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db
+      CELERY_BROKER_URL: redis://redis:6379/0
+    volumes:
+      - ./data:/app/data
+      - ./app:/app/app
+      - ./coloring_tracker:/app/coloring_tracker
+      - ./manage.py:/app/manage.py
+    command: python manage.py runhealthmonitor
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os,sys,time; p='/app/data/heartbeat_health_monitor'; sys.exit(0 if os.path.exists(p) and time.time()-os.path.getmtime(p)<180 else 1)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+    depends_on:
+      app-init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   telegram-bot-api:
     image: aiogram/telegram-bot-api@sha256:a6cbb08dd181df11bbe4dc71ab8d74a6c97e0c1fa148f5c7c617affca42de9ef
     restart: unless-stopped
@@ -198,6 +225,7 @@ services:
     environment:
       POSTGRES_HOST: db
     volumes:
+      - ./data:/app/data
       - ./tracker_bot:/app/tracker_bot
       - ./app:/app/app
       - ./coloring_tracker:/app/coloring_tracker
