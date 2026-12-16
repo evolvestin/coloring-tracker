@@ -35,7 +35,7 @@ from app.models import (
 )
 
 
-HEALTH_CACHE_KEY = 'tracker_health_report_v4'
+HEALTH_CACHE_KEY = 'tracker_health_report_v5'
 HEALTH_LOCK_KEY = f'{HEALTH_CACHE_KEY}:refresh_lock'
 HEALTH_CACHE_TTL_SECONDS = 20 * 60
 HEALTH_CACHE_RETENTION_SECONDS = 24 * 60 * 60
@@ -248,7 +248,7 @@ def _check_telegram_bot_api():
 
 
 def _collect_data_metrics():
-    """Return exact counters and integrity findings under a strict SQL timeout."""
+    """Return fast PostgreSQL row estimates without scanning application tables."""
     started_at = time.perf_counter()
     models = (
         ('users', TrackerUser),
@@ -263,70 +263,45 @@ def _collect_data_metrics():
         ('randomizer_runs', RandomizerRun),
         ('marker_palettes', MarkerPalette),
     )
-    quote = connection.ops.quote_name
-    counts = ',\n'.join(
-        f'(SELECT COUNT(*) FROM {quote(model._meta.db_table)}) AS {name}'
+    values = ', '.join(['(%s, %s)'] * len(models))
+    parameters = [
+        value
         for name, model in models
-    )
-    pages = quote(ColoringPage._meta.db_table)
-    user_books = quote(UserBook._meta.db_table)
-    books = quote(ColoringBook._meta.db_table)
-    works = quote(ColoringWork._meta.db_table)
+        for value in (name, model._meta.db_table)
+    ]
     sql = f'''
-        WITH page_ranges AS MATERIALIZED (
-            SELECT book_id, number, spread_end,
-                   LAG(COALESCE(spread_end, number)) OVER (
-                       PARTITION BY book_id ORDER BY number
-                   ) AS previous_end
-            FROM {pages}
-        )
-        SELECT {counts},
-            (SELECT COUNT(*) FROM page_ranges
-             WHERE spread_end IS NOT NULL AND spread_end <= number) AS invalid_spreads,
-            (SELECT COUNT(*) FROM page_ranges
-             WHERE previous_end IS NOT NULL AND number <= previous_end) AS overlapping_pages,
-            (SELECT COUNT(*) FROM {works} AS cw
-             JOIN {user_books} AS ub ON ub.id = cw.user_book_id
-             JOIN {pages} AS cp ON cp.id = cw.page_id
-             WHERE ub.book_id <> cp.book_id) AS mismatched_works,
-            (SELECT COUNT(*) FROM {user_books} AS ub
-             JOIN {books} AS book ON book.id = ub.book_id
-             WHERE (book.owner_id IS NOT NULL AND book.owner_id <> ub.user_id)
-                OR (book.owner_id IS NULL AND book.is_published = FALSE)
-            ) AS invalid_collections,
-            (SELECT created_at FROM {works} ORDER BY created_at DESC LIMIT 1)
-                AS last_work_created_at
+        WITH tracked_tables(metric, table_name) AS (VALUES {values})
+        SELECT tracked_tables.metric,
+               CASE
+                   WHEN stats.relid IS NOT NULL THEN GREATEST(stats.n_live_tup, 0)
+                   WHEN relation.reltuples >= 0 THEN relation.reltuples::bigint
+                   ELSE NULL
+               END AS row_estimate
+          FROM tracked_tables
+          LEFT JOIN pg_class AS relation
+            ON relation.oid = to_regclass(tracked_tables.table_name)
+          LEFT JOIN pg_stat_user_tables AS stats
+            ON stats.relid = relation.oid
     '''
     with transaction.atomic():
         with connection.cursor() as cursor:
             cursor.execute(f"SET LOCAL statement_timeout = '{DATA_CHECK_TIMEOUT_MS}ms'")
-            cursor.execute(sql)
-            row = cursor.fetchone()
-
-    names = [name for name, _ in models] + [
-        'invalid_spreads',
-        'overlapping_pages',
-        'mismatched_works',
-        'invalid_collections',
-        'last_work_created_at',
-    ]
-    values = dict(zip(names, row))
-    last_work = values.pop('last_work_created_at')
-    integrity = {
-        name: values.pop(name)
-        for name in (
-            'invalid_spreads',
-            'overlapping_pages',
-            'mismatched_works',
-            'invalid_collections',
-        )
-    }
+            cursor.execute(sql, parameters)
+            counts = {
+                metric: int(estimate) if estimate is not None else None
+                for metric, estimate in cursor.fetchall()
+            }
+    exact_user_count = HealthUserPopulationAggregate.objects.filter(pk=1).values_list(
+        'users_total', flat=True
+    ).first()
+    if exact_user_count is not None:
+        counts['users'] = exact_user_count
     return {
-        'status': 'warning' if any(integrity.values()) else 'ok',
+        'status': 'ok',
+        'count_source': 'postgres_table_statistics_estimate',
         'response_ms': round((time.perf_counter() - started_at) * 1000),
-        'counts': values,
-        'integrity': integrity,
-        'last_work_created_at': last_work.isoformat() if last_work else None,
+        'counts': counts,
+        'integrity_scan': 'omitted_from_request_path',
     }
 
 

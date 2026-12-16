@@ -30,6 +30,7 @@ from app.models import (
 from app.marker_constants import MARKER_MANUFACTURERS
 from app.page_import import parse_pages_json, sync_book_pages
 from app.health_telemetry import expire_inactive_user_activity, record_user_activity
+from app.health import _collect_data_metrics
 from app.tasks import (
     retry_pending_donation_notifications,
     send_donation_notification,
@@ -556,6 +557,14 @@ class PageJsonImportTests(TestCase):
 
 
 class UserActivityLogTests(TestCase):
+    def test_health_counts_use_postgres_statistics_not_table_scans(self):
+        metrics = _collect_data_metrics()
+
+        self.assertEqual(metrics['status'], 'ok')
+        self.assertEqual(metrics['count_source'], 'postgres_table_statistics_estimate')
+        self.assertIn('pages', metrics['counts'])
+        self.assertEqual(metrics['integrity_scan'], 'omitted_from_request_path')
+
     def test_liveness_probe_does_not_create_a_webapp_open_event(self):
         response = self.client.get('/health/live/')
 
