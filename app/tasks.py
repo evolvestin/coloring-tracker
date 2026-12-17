@@ -4,9 +4,6 @@ import logging
 from io import StringIO
 from urllib.parse import urlsplit
 
-from aiogram import Bot
-from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ParseMode
 from celery import shared_task
 from django.core.management import call_command
 from django.urls import reverse
@@ -202,6 +199,12 @@ def suggestion_notification_text(suggestion):
 
 
 async def _send_telegram_message(text, chat_id):
+    # Keep aiogram's large Pydantic model graph out of the Django web startup
+    # path. Import it only in the worker when a Telegram notification is sent.
+    from aiogram import Bot
+    from aiogram.client.default import DefaultBotProperties
+    from aiogram.enums import ParseMode
+
     token = get_runtime_setting('TELEGRAM_BOT_TOKEN')
     if not token or not chat_id:
         raise RuntimeError('TELEGRAM_BOT_TOKEN и TELEGRAM_SUGGESTIONS_CHAT_ID обязательны.')
