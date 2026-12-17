@@ -4,11 +4,13 @@ from django.urls import path, re_path
 from django.views.static import serve
 
 from app import views
+from app.backup_endpoint import backup_signal
 from app.health import health, liveness
 
 urlpatterns = [
     path('health/live/', liveness, name='health-live'),
     path('health/', health, name='health'),
+    path('backup', backup_signal, name='backup-signal'),
     path('admin/', admin.site.urls),
     path('api/tracker/events/', views.tracker_event, name='tracker-event'),
     path('api/tracker/books/', views.tracker_books),

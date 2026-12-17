@@ -141,8 +141,18 @@ def rebuild_image_variants_step(model_index=0, after_id=0, after_title=''):
 @shared_task
 def backup_tracker_database():
     """Run the Telegram database backup command in a Celery worker."""
+    import time
+
+    from app.backup_endpoint import record_backup_duration
+
+    started_at = time.monotonic()
     output = StringIO()
     call_command('backupdb', stdout=output)
+    duration_seconds = round(time.monotonic() - started_at, 3)
+    try:
+        record_backup_duration(duration_seconds)
+    except Exception:
+        logger.exception('Could not cache completed backup duration')
     return output.getvalue().strip()
 
 

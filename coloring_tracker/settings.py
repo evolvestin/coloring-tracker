@@ -196,10 +196,6 @@ CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BROKER_CONNECTION_RETRY = True
 CELERY_TASK_PUBLISH_RETRY = True
 CELERY_BEAT_SCHEDULE = {
-    'daily-telegram-postgresql-backup': {
-        'task': 'app.tasks.backup_tracker_database',
-        'schedule': 86400.0,
-    },
     'retry-pending-donation-notifications': {
         'task': 'app.tasks.retry_pending_donation_notifications',
         'schedule': 300.0,
