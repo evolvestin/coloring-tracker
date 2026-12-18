@@ -12,27 +12,35 @@ logger = logging.getLogger(__name__)
 BACKUP_STATE_KEY = 'coloring-tracker:backup-endpoint:v1'
 BACKUP_COOLDOWN_SECONDS = 23 * 60 * 60 + 55 * 60
 
-# Reserve the cooldown and create the hash atomically. The hash stores the
-# marker and the last duration; subsequent HSET updates preserve its expiry.
-_RESERVE_COOLDOWN_SCRIPT = """
-if redis.call('EXISTS', KEYS[1]) == 0 then
-    redis.call('HSET', KEYS[1], 'cooldown_started', '1')
-    redis.call('EXPIRE', KEYS[1], ARGV[1])
-    return 1
+# Preserve the duration when upgrading the old hash with a key-level TTL.
+_STATE_SCRIPT = """
+local now = tonumber(redis.call('TIME')[1])
+local ttl = redis.call('TTL', KEYS[1])
+if ttl >= 0 then
+    if not redis.call('HGET', KEYS[1], 'next_allowed_at') then
+        redis.call('HSET', KEYS[1], 'next_allowed_at', now + ttl)
+    end
+    redis.call('PERSIST', KEYS[1])
 end
-return 0
+"""
+
+_RESERVE_COOLDOWN_SCRIPT = _STATE_SCRIPT + """
+local next_allowed = tonumber(redis.call('HGET', KEYS[1], 'next_allowed_at')) or 0
+local reserved = 0
+if now >= next_allowed then
+    redis.call('HSET', KEYS[1], 'next_allowed_at', now + tonumber(ARGV[1]))
+    reserved = 1
+end
+return {reserved, redis.call('HGET', KEYS[1], 'duration_seconds') or false}
 """
 
 
 def record_backup_duration(duration_seconds):
-    """Update the cached duration without creating or extending a cooldown."""
+    """Update the cached duration without extending the cooldown."""
     client = redis.Redis.from_url(settings.REDIS_CACHE_URL)
     try:
-        # Do not recreate the key if its cooldown expired while the task ran.
         client.eval(
-            "if redis.call('EXISTS', KEYS[1]) == 1 then "
-            "redis.call('HSET', KEYS[1], 'duration_seconds', ARGV[1]); "
-            "return 1 else return 0 end",
+            _STATE_SCRIPT + "redis.call('HSET', KEYS[1], 'duration_seconds', ARGV[1]); return 1",
             1,
             BACKUP_STATE_KEY,
             str(duration_seconds),
@@ -47,13 +55,12 @@ def backup_signal(request):
     client = None
     try:
         client = redis.Redis.from_url(settings.REDIS_CACHE_URL)
-        created = client.eval(
+        created, raw_duration = client.eval(
             _RESERVE_COOLDOWN_SCRIPT,
             1,
             BACKUP_STATE_KEY,
             BACKUP_COOLDOWN_SECONDS,
         )
-        raw_duration = client.hget(BACKUP_STATE_KEY, 'duration_seconds')
         if raw_duration is not None:
             duration = float(raw_duration)
         if created:
