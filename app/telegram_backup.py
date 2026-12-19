@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from html import escape
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import requests
 from django.conf import settings
@@ -24,6 +24,39 @@ from .models import TelegramBackup, TelegramBackupPart
 
 class TelegramBackupError(RuntimeError):
     """Raised when Telegram cannot accept or return a backup artifact."""
+
+
+class _DocumentMultipart:
+    """Stream a document to the Bot API without buffering or staging the file."""
+
+    def __init__(self, path, filename, fields):
+        self.path = path
+        self.boundary = f'backup-{uuid4().hex}'
+        boundary = self.boundary.encode('ascii')
+        chunks = []
+        for name, value in fields.items():
+            chunks.append(
+                b'--' + boundary + b'\r\n'
+                + f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+                + str(value).encode('utf-8') + b'\r\n'
+            )
+        safe_filename = Path(filename).name.replace('"', '_').replace('\r', '_').replace('\n', '_')
+        chunks.append(
+            b'--' + boundary + b'\r\n'
+            + f'Content-Disposition: form-data; name="document"; filename="{safe_filename}"\r\n'.encode()
+            + b'Content-Type: application/octet-stream\r\n\r\n'
+        )
+        self.prefix = b''.join(chunks)
+        self.suffix = b'\r\n--' + boundary + b'--\r\n'
+
+    def __len__(self):
+        return len(self.prefix) + os.path.getsize(self.path) + len(self.suffix)
+
+    def __iter__(self):
+        yield self.prefix
+        with open(self.path, 'rb') as source:
+            yield from iter(lambda: source.read(1024 * 1024), b'')
+        yield self.suffix
 
 
 LEGACY_MANIFEST_FORMAT = 'assethub-telegram-backup-v2'
@@ -167,12 +200,13 @@ class TelegramBotApi:
     def _safe_error(self, value: object) -> str:
         return str(value).replace(self.token, '[redacted]')
 
-    def _call(self, method: str, *, data=None, files=None):
+    def _call(self, method: str, *, data=None, files=None, headers=None):
         try:
             response = self.session.post(
                 self._url(method),
                 data=data,
                 files=files,
+                headers=headers,
                 timeout=(15, 3600),
             )
         except requests.RequestException as error:
@@ -243,9 +277,20 @@ class TelegramBotApi:
         }
         if caption:
             data['parse_mode'] = 'HTML'
-        if settings.TELEGRAM_BACKUP_LOCAL_FILE_MODE:
+        shared_root = Path(settings.TELEGRAM_BACKUP_SHARED_DIR).resolve()
+        shared_file = Path(path).resolve().is_relative_to(shared_root)
+        if settings.TELEGRAM_BACKUP_LOCAL_FILE_MODE and shared_file:
             data['document'] = Path(path).as_uri()
             result = self._call('sendDocument', data=data)
+        elif settings.TELEGRAM_BACKUP_LOCAL_FILE_MODE:
+            # The local Bot API runs in a separate container and cannot read
+            # worker-local paths. Multipart streams the original file directly.
+            body = _DocumentMultipart(path, filename, data)
+            result = self._call(
+                'sendDocument',
+                data=body,
+                headers={'Content-Type': f'multipart/form-data; boundary={body.boundary}'},
+            )
         else:
             if os.path.getsize(path) > 50 * 1024 * 1024:
                 raise TelegramBackupError(

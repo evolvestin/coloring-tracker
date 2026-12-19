@@ -2,6 +2,8 @@ import json
 import os
 import tempfile
 import zipfile
+from email import policy
+from email.parser import BytesParser
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -71,6 +73,37 @@ class TelegramBackupTests(TestCase):
         FakeTelegramClient.media_group_sizes = []
         FakeTelegramClient.captions = {}
         FakeTelegramClient.deleted_message_ids = []
+
+    def test_send_document_outside_shared_volume_streams_multipart(self):
+        source = self._temp_file(b'backup-content')
+        session = Mock()
+        session.post.return_value.status_code = 200
+        session.post.return_value.json.return_value = {
+            'ok': True,
+            'result': {'message_id': 42, 'document': {'file_id': 'file-42'}},
+        }
+        with tempfile.TemporaryDirectory() as shared, self.settings(
+            TELEGRAM_BACKUP_LOCAL_FILE_MODE=True,
+            TELEGRAM_BACKUP_SHARED_DIR=shared,
+        ):
+            api = TelegramBotApi(token='test-token', session=session)
+            result = api.send_document(source, filename='database.dump', caption='')
+
+        arguments = session.post.call_args.kwargs
+        body = arguments['data']
+        content = b''.join(body)
+        self.assertEqual(len(body), len(content))
+        message = BytesParser(policy=policy.default).parsebytes(
+            b'Content-Type: ' + arguments['headers']['Content-Type'].encode()
+            + b'\r\nMIME-Version: 1.0\r\n\r\n' + content
+        )
+        document = next(
+            part for part in message.iter_parts()
+            if part.get_param('name', header='content-disposition') == 'document'
+        )
+        self.assertEqual(document.get_filename(), 'database.dump')
+        self.assertEqual(document.get_payload(decode=True), b'backup-content')
+        self.assertEqual(result.file_id, 'file-42')
 
     def test_upload_publishes_small_dump_as_part_and_manifest(self):
         source = self._temp_file(b'backup-content')
