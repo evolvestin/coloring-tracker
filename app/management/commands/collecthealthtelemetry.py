@@ -37,7 +37,7 @@ def collect_query_samples(sampled_at):
                    s.calls, s.total_exec_time, s.rows,
                    s.shared_blks_hit, s.shared_blks_read,
                    s.temp_blks_read, s.temp_blks_written, s.wal_bytes
-              FROM pg_stat_statements AS s
+              FROM pg_stat_statements(false) AS s
               LEFT JOIN pg_database AS d ON d.oid = s.dbid
               LEFT JOIN pg_roles AS r ON r.oid = s.userid
              WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
@@ -49,10 +49,10 @@ def collect_query_samples(sampled_at):
 
     database_oids = {row[0] for row in rows}
     previous = {
-        (database_oid, user_oid, query_id, is_toplevel): counters
-        for database_oid, user_oid, query_id, is_toplevel, counters in (
+        (database_oid, user_oid, query_id, is_toplevel): (counters, query)
+        for database_oid, user_oid, query_id, is_toplevel, counters, query in (
             PostgresQueryStatState.objects.filter(database_oid__in=database_oids).values_list(
-                'database_oid', 'user_oid', 'query_id', 'is_toplevel', 'counters'
+                'database_oid', 'user_oid', 'query_id', 'is_toplevel', 'counters', 'query'
             )
         )
     }
@@ -64,8 +64,8 @@ def collect_query_samples(sampled_at):
             key: cast(value)
             for key, cast, value in zip(COUNTER_FIELDS, COUNTER_FIELDS.values(), row[6:])
         }
-        old = previous.get(identity)
-        if old is None or old != counters:
+        old, _ = previous.get(identity, (None, ''))
+        if old is None:
             changed.append(identity)
         current_rows.append((identity, row[4], row[5], counters, old))
 
@@ -92,7 +92,7 @@ def collect_query_samples(sampled_at):
     states, samples = [], []
     for identity, database_name, user_name, current, old in current_rows:
         database_oid, user_oid, query_id, is_toplevel = identity
-        query = query_texts.get(identity, '')
+        query = query_texts.get(identity, previous.get(identity, (None, ''))[1])
         if old is None or old != current:
             states.append(
                 PostgresQueryStatState(

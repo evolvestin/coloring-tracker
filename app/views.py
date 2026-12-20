@@ -504,20 +504,28 @@ def tracker_randomizer(request):
 @require_http_methods(['GET'])
 def tracker_catalog(request):
     user = tracker_identity(request)
-    collection_books = list(user_books(request)) if user else []
+    collection_books = (
+        list(UserBook.objects.filter(user=user).annotate(completed_count=Count('works')))
+        if user else []
+    )
     owned = {item.book_id for item in collection_books}
     collection = {item.book_id: item for item in collection_books}
     query = request.GET.get('q', '').strip()
-    catalogue = ColoringBook.objects.filter(owner__isnull=True, is_published=True).annotate(
-        _catalog_work_count=Count('pages', distinct=True),
-        _catalog_spread_count=Count(
-            'pages', filter=Q(pages__spread_end__isnull=False), distinct=True
-        ),
+    catalogue = ColoringBook.objects.filter(owner__isnull=True, is_published=True).only(
+        'id', 'title', 'author', 'publisher', 'cover', 'cover_original', 'updated_at'
     )
     if query:
         catalogue = catalogue.filter(
             Q(title__icontains=query) | Q(author__icontains=query) | Q(publisher__icontains=query)
         )
+    catalogue = list(catalogue)
+    page_counts = {
+        row['book_id']: (row['works'], row['spreads'])
+        for row in ColoringPage.objects.filter(book_id__in=[book.id for book in catalogue])
+        .order_by()
+        .values('book_id')
+        .annotate(works=Count('id'), spreads=Count('id', filter=Q(spread_end__isnull=False)))
+    }
     return JsonResponse(
         {
             'books': [
@@ -528,11 +536,11 @@ def tracker_catalog(request):
                     'cover_small': variant_url(
                         book.cover or book.cover_original, 'small', book.updated_at
                     ),
-                    'pages': book._catalog_work_count + book._catalog_spread_count,
-                    'spreads': book._catalog_spread_count,
+                    'pages': sum(page_counts.get(book.id, (0, 0))),
+                    'spreads': page_counts.get(book.id, (0, 0))[1],
                     'owned': book.id in owned,
                     'collection_id': collection[book.id].id if book.id in collection else None,
-                    'completed': collection[book.id].works.count() if book.id in collection else 0,
+                    'completed': collection[book.id].completed_count if book.id in collection else 0,
                 }
                 for book in catalogue
             ]

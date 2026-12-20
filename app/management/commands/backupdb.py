@@ -39,6 +39,9 @@ class Command(BaseCommand):
                     [
                         'pg_dump',
                         '--format=custom',
+                        # The enclosing backup ZIP compresses the dump once.
+                        # Avoid compressing each COPY stream inside pg_dump too.
+                        '--compress=0',
                         '--file',
                         db_dump_path,
                         database['NAME'],
