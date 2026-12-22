@@ -12,6 +12,7 @@ from django.db.models import Q
 
 from app.models import RuntimeSetting, TelegramBackup
 from app.telegram_backup import (
+    LEGACY_MANIFEST_FORMAT,
     TelegramBackupError,
     TelegramBotApi,
     download_backup,
@@ -86,7 +87,7 @@ class Command(BaseCommand):
                         media_root=media_root,
                         token=bootstrap_token,
                     )
-                    if manifest['format'] != 'assethub-telegram-backup-v3':
+                    if manifest['format'] == LEGACY_MANIFEST_FORMAT:
                         db_restore_path, extracted_media_dir = extract_backup_archive(
                             path, extract_dir, include_media=restore_media
                         )
@@ -99,7 +100,7 @@ class Command(BaseCommand):
                         manifest = download_manifest_backup(
                             file_id, path, media_root=media_root
                         )
-                        if manifest['format'] != 'assethub-telegram-backup-v3':
+                        if manifest['format'] == LEGACY_MANIFEST_FORMAT:
                             db_restore_path, extracted_media_dir = extract_backup_archive(
                                 path, extract_dir, include_media=restore_media
                             )

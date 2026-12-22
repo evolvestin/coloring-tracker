@@ -5,7 +5,7 @@ import tempfile
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from app.telegram_backup import TelegramBackupError, upload_backup
+from app.telegram_backup import TelegramBackupError, create_media_archive, upload_backup
 from app.runtime_settings import get_runtime_setting
 
 
@@ -25,6 +25,7 @@ class Command(BaseCommand):
         os.makedirs(settings.TELEGRAM_BACKUP_SHARED_DIR, exist_ok=True)
         fd, db_dump_path = tempfile.mkstemp(suffix='.dump')
         os.close(fd)
+        archive_path = None
         try:
             database = settings.DATABASES['default']
             dump_environment = {
@@ -39,9 +40,6 @@ class Command(BaseCommand):
                     [
                         'pg_dump',
                         '--format=custom',
-                        # The enclosing backup ZIP compresses the dump once.
-                        # Avoid compressing each COPY stream inside pg_dump too.
-                        '--compress=0',
                         '--file',
                         db_dump_path,
                         database['NAME'],
@@ -54,11 +52,14 @@ class Command(BaseCommand):
                 raise CommandError('pg_dump is not installed in this environment') from error
             if result.returncode:
                 raise CommandError('pg_dump failed: ' + result.stderr[-500:])
+            fd, archive_path = tempfile.mkstemp(suffix='.zip')
+            os.close(fd)
+            create_media_archive(settings.MEDIA_ROOT, archive_path)
             try:
                 backup = upload_backup(
                     db_dump_path,
                     source_filename='coloring-tracker.backup',
-                    media_root=settings.MEDIA_ROOT,
+                    media_archive=archive_path,
                 )
             except TelegramBackupError as error:
                 raise CommandError(f'Telegram backup failed: {error}') from error
@@ -72,3 +73,5 @@ class Command(BaseCommand):
         finally:
             if os.path.exists(db_dump_path):
                 os.unlink(db_dump_path)
+            if archive_path and os.path.exists(archive_path):
+                os.unlink(archive_path)

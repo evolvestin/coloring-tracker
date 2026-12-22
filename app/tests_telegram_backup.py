@@ -11,6 +11,7 @@ from django.test import TestCase
 
 from app.models import ColoringBook, ColoringPage, ColoringPagePhoto, TelegramBackup, TrackerUser, UserBook
 from app.telegram_backup import (
+    SPLIT_ARCHIVE_FORMAT,
     TelegramBackupError,
     TelegramBotApi,
     TelegramDocument,
@@ -104,6 +105,28 @@ class TelegramBackupTests(TestCase):
         self.assertEqual(document.get_filename(), 'database.dump')
         self.assertEqual(document.get_payload(decode=True), b'backup-content')
         self.assertEqual(result.file_id, 'file-42')
+
+    def test_split_archives_restore_database_and_media(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / 'database.dump'
+            database.write_bytes(b'database')
+            archive = root / 'media.zip'
+            with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_STORED) as output:
+                output.writestr('works/originals/photo.jpg', b'photo')
+            with self.settings(
+                TELEGRAM_BACKUP_PART_SIZE_BYTES=100,
+                TELEGRAM_BACKUP_SHARED_DIR=directory,
+            ), patch('app.telegram_backup.TelegramBotApi', FakeTelegramClient):
+                backup = upload_backup(str(database), media_archive=archive)
+                restored = root / 'restored.dump'
+                media_root = root / 'restored-media'
+                manifest = download_manifest_backup(
+                    backup.manifest_file_id, str(restored), media_root=media_root
+                )
+            self.assertEqual(manifest['format'], SPLIT_ARCHIVE_FORMAT)
+            self.assertEqual(restored.read_bytes(), b'database')
+            self.assertEqual((media_root / 'works/originals/photo.jpg').read_bytes(), b'photo')
 
     def test_upload_publishes_small_dump_as_part_and_manifest(self):
         source = self._temp_file(b'backup-content')

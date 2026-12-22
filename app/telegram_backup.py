@@ -61,6 +61,7 @@ class _DocumentMultipart:
 
 LEGACY_MANIFEST_FORMAT = 'assethub-telegram-backup-v2'
 MANIFEST_FORMAT = 'assethub-telegram-backup-v3'
+SPLIT_ARCHIVE_FORMAT = 'assethub-telegram-backup-v4'
 
 
 def _file_id_caption(file_id: str) -> str:
@@ -86,6 +87,8 @@ def create_backup_archive(
     db_dump_path: str | os.PathLike[str],
     media_root: str | os.PathLike[str],
     destination: str | os.PathLike[str],
+    *,
+    compression: int = zipfile.ZIP_DEFLATED,
 ) -> None:
     media_root = Path(media_root)
     destination = Path(destination)
@@ -93,7 +96,7 @@ def create_backup_archive(
     with zipfile.ZipFile(
         destination,
         mode='w',
-        compression=zipfile.ZIP_DEFLATED,
+        compression=compression,
         allowZip64=True,
     ) as archive:
         archive.write(db_dump_path, arcname='db.dump')
@@ -108,6 +111,24 @@ def create_backup_archive(
                 and file_path.relative_to(media_root).as_posix() in original_names
             ):
                 archive.write(file_path, arcname=Path('media') / file_path.relative_to(media_root))
+
+
+def create_media_archive(media_root, destination):
+    """Archive referenced original media separately from the PostgreSQL dump."""
+    root = Path(media_root)
+    names = _referenced_original_media_names()
+    with zipfile.ZipFile(destination, 'w', compression=zipfile.ZIP_STORED) as archive:
+        if not root.exists():
+            return
+        for path in sorted(root.rglob('*')):
+            relative = path.relative_to(root)
+            if (
+                path.is_file()
+                and not path.is_symlink()
+                and _is_original_media(relative)
+                and relative.as_posix() in names
+            ):
+                archive.write(path, relative.as_posix())
 
 
 def _is_original_media(relative_path: Path) -> bool:
@@ -564,10 +585,15 @@ def upload_backup(
     *,
     source_filename: str | None = None,
     media_root: str | os.PathLike[str] | None = None,
+    media_archive: str | os.PathLike[str] | None = None,
 ) -> TelegramBackup:
     """Upload the database first, followed by independent media files and a manifest."""
     source_filename = source_filename or 'coloring-tracker.backup'
+    if media_archive is not None and media_root is not None:
+        raise ValueError('Choose a media archive or separate media sources')
     sources = _backup_sources(path, media_root)
+    if media_archive is not None:
+        sources.append({'kind': 'media', 'path': 'media.zip', 'source_path': str(media_archive)})
     total_size = sum(os.path.getsize(item['source_path']) for item in sources)
     backup = TelegramBackup.objects.create(
         source_filename=source_filename,
@@ -641,7 +667,7 @@ def upload_backup(
             staged_message_ids.append(document.message_id)
 
         manifest = {
-            'format': MANIFEST_FORMAT,
+            'format': SPLIT_ARCHIVE_FORMAT if media_archive is not None else MANIFEST_FORMAT,
             'backup_id': str(backup.id),
             'source_filename': source_filename,
             'environment': settings.ENVIRONMENT,
@@ -888,7 +914,7 @@ def load_manifest(path: str | os.PathLike[str]) -> dict:
             'part_count': len(parts),
         }
 
-    if manifest_format != MANIFEST_FORMAT:
+    if manifest_format not in (MANIFEST_FORMAT, SPLIT_ARCHIVE_FORMAT):
         raise TelegramBackupError('Telegram manifest has an unsupported format')
     raw_files = manifest.get('files')
     if not isinstance(raw_files, list) or not raw_files:
@@ -967,6 +993,10 @@ def load_manifest(path: str | os.PathLike[str]) -> dict:
         )
 
     database_file = files[0]
+    if manifest_format == SPLIT_ARCHIVE_FORMAT and (
+        len(files) != 2 or files[1]['path'] != 'media.zip'
+    ):
+        raise TelegramBackupError('Split archive manifest must contain a media ZIP')
     if (
         sum(item['size_bytes'] for item in files) != total_size
         or manifest['sha256'] != database_file['sha256']
@@ -979,7 +1009,7 @@ def load_manifest(path: str | os.PathLike[str]) -> dict:
     if declared_part_count != expected_sequence - 1:
         raise TelegramBackupError('Telegram manifest part count does not match its files')
     return {
-        'format': MANIFEST_FORMAT,
+        'format': manifest_format,
         'backup_id': backup_id,
         'source_filename': manifest['source_filename'],
         'size_bytes': total_size,
@@ -1086,6 +1116,44 @@ def _restore_manifest_media(client, files: list[dict], media_root: Path, tempdir
         os.replace(target_temp, target)
 
 
+def restore_media_archive(archive_path, media_root: Path) -> None:
+    """Restore canonical media entries from a separate ZIP."""
+    media_root.mkdir(parents=True, exist_ok=True)
+    root = media_root.resolve()
+    seen = set()
+    with zipfile.ZipFile(archive_path) as archive:
+        for entry in archive.infolist():
+            relative = PurePosixPath(entry.filename)
+            if (
+                relative.is_absolute()
+                or not relative.parts
+                or '..' in relative.parts
+                or '\\' in entry.filename
+                or entry.filename in seen
+                or (entry.external_attr >> 16) & 0o170000 == stat.S_IFLNK
+                or not _is_original_media(Path(relative.as_posix()))
+            ):
+                raise TelegramBackupError('Media archive contains an unsafe entry')
+            seen.add(entry.filename)
+            target = root.joinpath(*relative.parts)
+            if not target.resolve().is_relative_to(root):
+                raise TelegramBackupError('Media archive path escapes MEDIA_ROOT')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
+                temporary = Path(output.name)
+                try:
+                    with archive.open(entry) as source:
+                        shutil.copyfileobj(source, output, length=1024 * 1024)
+                except BaseException:
+                    temporary.unlink(missing_ok=True)
+                    raise
+            try:
+                temporary.chmod(0o644)
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+
 def download_manifest_backup(
     manifest_file_id: str,
     destination: str,
@@ -1127,7 +1195,12 @@ def download_manifest_backup(
 
         _download_manifest_file(client, manifest['files'][0], destination, tempdir)
         if media_root is not None:
-            _restore_manifest_media(client, manifest['files'], Path(media_root), tempdir)
+            if manifest['format'] == SPLIT_ARCHIVE_FORMAT:
+                media_archive = os.path.join(tempdir, 'media.zip')
+                _download_manifest_file(client, manifest['files'][1], media_archive, tempdir)
+                restore_media_archive(media_archive, Path(media_root))
+            else:
+                _restore_manifest_media(client, manifest['files'], Path(media_root), tempdir)
         return manifest
     finally:
         shutil.rmtree(tempdir, ignore_errors=True)
